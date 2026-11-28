@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: sigma-chat
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: SIGMA_LOGIN_URL
+        sync: false

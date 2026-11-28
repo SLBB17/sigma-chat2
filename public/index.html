@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Sigma Chat</title>
+  <meta name="theme-color" content="#000000">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+<main id="auth" hidden>
+  <div class="auth-box">
+    <h1>Sigma Chat</h1>
+    <p id="authHint" class="muted">Discute et partage tes cartes de révision.</p>
+    <input id="authUser" placeholder="Pseudo" autocomplete="username" autocapitalize="off">
+    <input id="authPass" type="password" placeholder="Mot de passe" autocomplete="current-password">
+    <button id="authBtn" class="btn">Se connecter</button>
+    <button id="switch" class="link">Créer un compte</button>
+    <p id="authErr" class="err"></p>
+  </div>
+</main>
+
+<div id="app" hidden>
+  <section id="tab-chats" class="tab">
+    <header><h2>Discussions</h2></header>
+    <div class="pad"><input id="search" placeholder="Chercher un pseudo pour l'ajouter…" autocomplete="off"></div>
+    <div id="results" class="list"></div>
+    <div id="convs" class="list"></div>
+  </section>
+
+  <section id="tab-cards" class="tab" hidden>
+    <header>
+      <h2>Cartes de révision</h2>
+      <button id="newDeck" class="btn small">Nouvelle série</button>
+    </header>
+    <div class="seg">
+      <button data-view="public" class="on">Publiées</button>
+      <button data-view="mine">Mes séries</button>
+    </div>
+    <div class="pad" id="deckSearchWrap"><input id="deckSearch" placeholder="Chercher une série ou un auteur…"></div>
+    <div id="decks" class="list"></div>
+  </section>
+
+  <section id="tab-profile" class="tab" hidden>
+    <header><h2>Profil</h2></header>
+    <div class="pad">
+      <div class="avatar big" id="meAvatar"></div>
+      <p id="meName" class="me-name"></p>
+      <button id="logout" class="btn ghost">Se déconnecter</button>
+      <button id="deleteAcc" class="btn danger">Supprimer mon compte</button>
+      <p class="muted small-text">Supprimer ton compte efface tes messages, tes séries et libère ton pseudo.</p>
+    </div>
+  </section>
+
+  <nav id="tabbar">
+    <button data-tab="chats" class="on">Discussions</button>
+    <button data-tab="cards">Cartes</button>
+    <button data-tab="profile">Profil</button>
+  </nav>
+</div>
+
+<section id="chat" class="overlay" hidden>
+  <header>
+    <button id="chatBack" class="icon" aria-label="Retour">‹</button>
+    <h2 id="chatName"></h2>
+  </header>
+  <div id="msgs"></div>
+  <form id="sendForm">
+    <input id="msgInput" placeholder="Écris un message" autocomplete="off" maxlength="2000">
+    <button class="btn">Envoyer</button>
+  </form>
+</section>
+
+<section id="editor" class="overlay" hidden>
+  <header>
+    <button id="edBack" class="icon" aria-label="Retour">‹</button>
+    <h2 id="edTitle">Nouvelle série</h2>
+  </header>
+  <div class="scroll pad">
+    <input id="edName" placeholder="Titre de la série" maxlength="100">
+    <input id="edDesc" placeholder="Description (facultatif)" maxlength="300">
+    <div id="edRows"></div>
+    <button id="addRow" class="btn ghost">Ajouter une carte</button>
+    <label class="check"><input type="checkbox" id="edPub"> Publier cette série pour tout le monde</label>
+    <button id="edSave" class="btn">Enregistrer</button>
+  </div>
+</section>
+
+<section id="study" class="overlay" hidden>
+  <header>
+    <button id="stBack" class="icon" aria-label="Retour">‹</button>
+    <h2 id="stTitle"></h2>
+  </header>
+  <div class="study-body">
+    <p id="stMeta" class="muted"></p>
+    <div id="flash" class="flash" tabindex="0"></div>
+    <p class="muted small-text">Touche la carte pour la retourner.</p>
+    <div class="study-nav">
+      <button id="stPrev" class="btn ghost">Précédente</button>
+      <span id="stPos"></span>
+      <button id="stNext" class="btn">Suivante</button>
+    </div>
+  </div>
+</section>
+
+<div id="toast"></div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>
