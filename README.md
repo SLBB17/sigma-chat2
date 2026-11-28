@@ -52,6 +52,30 @@ Le plan gratuit met le service en veille après ~15 min sans visite : le premier
 ### Règle des pseudos
 Un pseudo pris ne peut être repris par personne. Il redevient libre uniquement si le compte est supprimé (Profil > Supprimer mon compte).
 
+### Compte administrateur
+Dans Render > **Environment**, ajoute :
+| Clé | Valeur |
+|---|---|
+| `ADMIN_USERNAME` | le pseudo de ton compte admin (3 à 20 caractères : lettres, chiffres, `_`) |
+| `ADMIN_PASSWORD` | un mot de passe de 8 caractères minimum |
+
+Au redémarrage, le compte est créé automatiquement (et son mot de passe est remis à la valeur de `ADMIN_PASSWORD` à chaque démarrage : c'est aussi ta façon de le réinitialiser). Connecte-toi avec : un onglet **Admin** apparaît.
+- Avec `SIGMA_LOGIN_URL` (connexion Sigma Exchange), `ADMIN_PASSWORD` ne sert pas : le compte dont le pseudo est `ADMIN_USERNAME` devient admin quand il se connecte.
+- Ce pseudo est réservé : personne d'autre ne peut l'inscrire.
+- Les admins ne sont jamais filtrés, bannis ni mis en sourdine.
+
+**Ce que peut faire l'admin** : voir les statistiques, traiter les signalements (ignorer, supprimer la série, bannir l'auteur), chercher un utilisateur et le bannir/débannir, le mettre en sourdine 1 h, supprimer son compte (ce qui libère son pseudo), et lire le journal des infractions.
+
+### Modération automatique
+- **Mots interdits** : messages bloqués et séries refusées à la publication. Le filtre ignore les accents, les majuscules, les chiffres-lettres (`c0nnard`) et les lettres espacées (`c o n n a r d`). Ajoute tes mots dans la variable `BANNED_WORDS` (séparés par des virgules) ou dans la liste de `moderation.js`. Les pseudos sont filtrés aussi.
+- **Anti-flood** : plus de 8 messages en 10 secondes = message refusé (sans sanction).
+- **Anti-spam** : même message envoyé 3 fois en 30 secondes, ou plus de 3 liens dans un message = message refusé + avertissement.
+- **Avertissements** : chaque infraction = 1 avertissement. 3 = sourdine de 30 min, 6 = sourdine de 60 min, 9 = bannissement automatique. Un admin peut débannir (cela remet le compteur à zéro).
+- **Signalements** : chaque utilisateur peut signaler un message reçu ou une série publiée. Une série signalée par 3 personnes différentes est masquée automatiquement jusqu'à décision d'un admin.
+- Une personne en sourdine ne peut ni envoyer de message ni publier de série.
+
+La liste de mots par défaut est volontairement courte : complète-la selon ta communauté.
+
 ### Tester en local
 ```
 npm install
