@@ -127,3 +127,8 @@ header {
 }
 #toast.on { opacity: 1; }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* Modération */
+.rep { display: block; margin-top: .2rem; background: none; border: 0; color: var(--muted); font-size: .7rem; text-decoration: underline; cursor: pointer; padding: 0; }
+.sub.wrap { white-space: normal; }
+#tabbar button { font-size: .9rem; }
