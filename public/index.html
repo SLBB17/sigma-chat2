@@ -55,10 +55,23 @@
     </div>
   </section>
 
+  <section id="tab-admin" class="tab" hidden>
+    <header><h2>Administration</h2></header>
+    <p id="adminStats" class="pad muted small-text"></p>
+    <div class="seg" id="adminSeg">
+      <button data-v="reports" class="on">Signalements</button>
+      <button data-v="users">Utilisateurs</button>
+      <button data-v="log">Journal</button>
+    </div>
+    <div class="pad" id="adminSearchWrap" hidden><input id="adminSearch" placeholder="Chercher un pseudo…"></div>
+    <div id="adminList" class="list"></div>
+  </section>
+
   <nav id="tabbar">
     <button data-tab="chats" class="on">Discussions</button>
     <button data-tab="cards">Cartes</button>
     <button data-tab="profile">Profil</button>
+    <button data-tab="admin" id="adminTabBtn" hidden>Admin</button>
   </nav>
 </div>
 
