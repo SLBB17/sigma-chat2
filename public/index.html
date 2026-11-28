@@ -41,7 +41,7 @@
       <button data-view="mine">Mes séries</button>
     </div>
     <div class="pad" id="deckSearchWrap"><input id="deckSearch" placeholder="Chercher une série ou un auteur…"></div>
-    <div id="decks" class="list"></div>
+    <div id="decks" class="list grid"></div>
   </section>
 
   <section id="tab-profile" class="tab" hidden>
@@ -64,15 +64,17 @@
       <button data-v="log">Journal</button>
     </div>
     <div class="pad" id="adminSearchWrap" hidden><input id="adminSearch" placeholder="Chercher un pseudo…"></div>
-    <div id="adminList" class="list"></div>
+    <div id="adminList" class="list grid"></div>
   </section>
 
   <nav id="tabbar">
+    <div class="brand">Sigma Chat</div>
     <button data-tab="chats" class="on">Discussions</button>
     <button data-tab="cards">Cartes</button>
     <button data-tab="profile">Profil</button>
     <button data-tab="admin" id="adminTabBtn" hidden>Admin</button>
   </nav>
+  <div id="chatEmpty">Choisis une discussion pour écrire un message.</div>
 </div>
 
 <section id="chat" class="overlay" hidden>
