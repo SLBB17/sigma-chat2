@@ -21,7 +21,7 @@ async function api(path, method = 'GET', body) {
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await r.json().catch(() => ({}));
-  if (r.status === 401 && token && path !== '/login') { logout(); throw new Error('Session expirée'); }
+  if (r.status === 401 && token && path !== '/login') { logout(); throw new Error(data.error || 'Session expirée'); }
   if (!r.ok) throw new Error(data.error || 'Erreur');
   return data;
 }
@@ -47,6 +47,7 @@ $('#authPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#a
 function logout() {
   token = null; me = null; localStorage.removeItem('token');
   if (socket) socket.disconnect();
+  $('#adminTabBtn').hidden = true;
   $('#app').hidden = true; $('#chat').hidden = $('#editor').hidden = $('#study').hidden = true;
   $('#auth').hidden = false;
 }
@@ -67,6 +68,7 @@ function start() {
   $('#auth').hidden = true; $('#app').hidden = false;
   $('#meName').textContent = me.username;
   $('#meAvatar').textContent = me.username[0].toUpperCase();
+  $('#adminTabBtn').hidden = !me.is_admin;
   connect(); loadConvs(); showTab('chats');
 }
 
@@ -76,6 +78,7 @@ function showTab(name) {
   $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
   if (name === 'chats') loadConvs();
   if (name === 'cards') loadDecks();
+  if (name === 'admin') loadAdmin();
 }
 $$('#tabbar button').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
 
@@ -91,6 +94,7 @@ function connect() {
     } else if (m.sender_id !== me.id) toast('Nouveau message');
     if (!$('#tab-chats').hidden) loadConvs();
   });
+  socket.on('blocked', (b) => toast(b.reason));
 }
 
 /* ---------- Discussions ---------- */
@@ -137,6 +141,16 @@ function addMsg(m) {
   const div = document.createElement('div');
   div.className = 'msg ' + (m.sender_id === me.id ? 'out' : 'in');
   div.innerHTML = esc(m.body) + '<time>' + hm(m.created_at) + '</time>';
+  if (m.sender_id !== me.id) {
+    const b = document.createElement('button');
+    b.className = 'rep'; b.textContent = 'Signaler';
+    b.onclick = safe(async () => {
+      if (!confirm('Signaler ce message aux modérateurs ?')) return;
+      await api('/reports', 'POST', { type: 'message', id: m.id });
+      toast('Message signalé');
+    });
+    div.append(b);
+  }
   $('#msgs').append(div);
   $('#msgs').scrollTop = 1e9;
 }
@@ -168,12 +182,12 @@ const loadDecks = safe(async () => {
         <div class="grow"><div class="name">${esc(d.title)}</div>
           <div class="sub">${esc(d.description || '')}</div>
           <div class="sub">par ${esc(d.author)} — ${d.count} carte${d.count > 1 ? 's' : ''}</div></div>
-        ${deckView === 'mine' && d.published ? '<span class="tag">Publiée</span>' : ''}
+        ${deckView === 'mine' && d.hidden ? '<span class="tag">Masquée</span>' : deckView === 'mine' && d.published ? '<span class="tag">Publiée</span>' : ''}
       </div>
       ${deckView === 'mine' ? `<div class="acts">
         <button data-edit="${d.id}">Modifier</button>
         <button data-pub="${d.id}" data-state="${d.published}">${d.published ? 'Retirer' : 'Publier'}</button>
-        <button class="del" data-del="${d.id}">Supprimer</button></div>` : ''}
+        <button class="del" data-del="${d.id}">Supprimer</button></div>` : `<div class="acts"><button class="del" data-rep="${d.id}">Signaler</button></div>`}
     </div>`).join('')
     : `<p class="empty">${deckView === 'mine' ? 'Tu n\'as pas encore de série. Crée-en une avec « Nouvelle série ».' : 'Aucune série publiée pour le moment.'}</p>`;
   $$('[data-open]').forEach((e) => (e.onclick = () => openStudy(e.dataset.open)));
@@ -185,6 +199,10 @@ const loadDecks = safe(async () => {
   $$('[data-del]').forEach((e) => (e.onclick = safe(async () => {
     if (!confirm('Supprimer cette série ?')) return;
     await api('/decks/' + e.dataset.del, 'DELETE'); toast('Série supprimée'); loadDecks();
+  })));
+  $$('[data-rep]').forEach((e) => (e.onclick = safe(async () => {
+    if (!confirm('Signaler cette série aux modérateurs ?')) return;
+    await api('/reports', 'POST', { type: 'deck', id: e.dataset.rep }); toast('Série signalée');
   })));
 });
 
@@ -252,6 +270,66 @@ $('#logout').onclick = logout;
 $('#deleteAcc').onclick = safe(async () => {
   if (!confirm('Supprimer définitivement ton compte, tes messages et tes séries ?')) return;
   await api('/me', 'DELETE'); logout();
+});
+
+/* ---------- Administration ---------- */
+let adminView = 'reports';
+$$('#adminSeg button').forEach((b) => (b.onclick = () => {
+  adminView = b.dataset.v;
+  $$('#adminSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  $('#adminSearchWrap').hidden = adminView !== 'users';
+  loadAdmin();
+}));
+let adminTimer;
+$('#adminSearch').addEventListener('input', () => { clearTimeout(adminTimer); adminTimer = setTimeout(loadAdmin, 300); });
+
+const adminAct = (btn, fn) => (btn.onclick = safe(async () => {
+  if (btn.dataset.confirm && !confirm(btn.dataset.confirm)) return;
+  await fn(btn.dataset); toast('Fait'); loadAdmin();
+}));
+
+const loadAdmin = safe(async () => {
+  const st = await api('/admin/stats');
+  $('#adminStats').textContent = st.users + ' comptes, ' + st.messages + ' messages, ' + st.decks + ' séries, ' +
+    st.reports + ' signalement(s) ouvert(s), ' + st.banned + ' banni(s)';
+  const box = $('#adminList');
+  if (adminView === 'reports') {
+    const list = await api('/admin/reports');
+    box.innerHTML = list.length ? list.map((r) => `
+      <div class="row deck"><div class="grow">
+        <div class="name">${r.type === 'deck' ? 'Série' : 'Message'} de ${esc(r.target_name)}</div>
+        <div class="sub wrap">${esc(r.snippet)}</div>
+        <div class="sub">signalé par ${esc(r.reporter_name)}</div></div>
+        <div class="acts">
+          <button data-a="dismiss" data-id="${r.id}">Ignorer</button>
+          ${r.type === 'deck' ? `<button class="del" data-a="delete_deck" data-id="${r.id}" data-confirm="Supprimer cette série ?">Supprimer la série</button>` : ''}
+          <button class="del" data-a="ban" data-id="${r.id}" data-confirm="Bannir l'auteur ?">Bannir l'auteur</button>
+        </div></div>`).join('') : '<p class="empty">Aucun signalement ouvert.</p>';
+    $$('[data-a]', box).forEach((b) => adminAct(b, (d) => api('/admin/reports/' + d.id + '/resolve', 'POST', { action: d.a })));
+  } else if (adminView === 'users') {
+    const list = await api('/admin/users?q=' + encodeURIComponent($('#adminSearch').value.trim()));
+    box.innerHTML = list.length ? list.map((u) => `
+      <div class="row deck"><div class="top"><div class="grow"><div class="name">${esc(u.username)}</div>
+        <div class="sub">${u.strikes} avertissement(s)</div></div>
+        ${u.is_admin ? '<span class="tag">Admin</span>' : u.banned ? '<span class="tag">Banni</span>' : u.muted ? '<span class="tag">Sourdine</span>' : ''}</div>
+        ${u.is_admin ? '' : `<div class="acts">
+          <button data-u="ban" data-id="${u.id}" data-state="${u.banned}">${u.banned ? 'Débannir' : 'Bannir'}</button>
+          <button data-u="mute" data-id="${u.id}" data-min="${u.muted ? 0 : 60}">${u.muted ? 'Lever la sourdine' : 'Sourdine 1 h'}</button>
+          <button class="del" data-u="del" data-id="${u.id}" data-confirm="Supprimer ce compte ? Son pseudo sera libéré.">Supprimer</button></div>`}
+      </div>`).join('') : '<p class="empty">Aucun utilisateur.</p>';
+    $$('[data-u]', box).forEach((b) => adminAct(b, (d) => {
+      if (d.u === 'ban') return api('/admin/users/' + d.id + '/ban', 'POST', { banned: d.state !== 'true' });
+      if (d.u === 'mute') return api('/admin/users/' + d.id + '/mute', 'POST', { minutes: Number(d.min) });
+      return api('/admin/users/' + d.id, 'DELETE');
+    }));
+  } else {
+    const list = await api('/admin/log');
+    box.innerHTML = list.length ? list.map((l) => `
+      <div class="row"><div class="grow"><div class="name">${esc(l.username || 'compte supprimé')} : ${esc(l.kind)}</div>
+      <div class="sub wrap">${esc(l.detail)}</div>
+      <div class="sub">${new Date(l.created_at).toLocaleString('fr-FR')}</div></div></div>`).join('')
+      : '<p class="empty">Aucune infraction détectée.</p>';
+  }
 });
 
 boot();
