@@ -76,6 +76,8 @@ function start() {
 function showTab(name) {
   $$('.tab').forEach((t) => (t.hidden = t.id !== 'tab-' + name));
   $$('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === name));
+  $('#chatEmpty').hidden = name !== 'chats';
+  if (name !== 'chats' && chatWith) { chatWith = null; $('#chat').hidden = true; }
   if (name === 'chats') loadConvs();
   if (name === 'cards') loadDecks();
   if (name === 'admin') loadAdmin();
@@ -101,7 +103,7 @@ function connect() {
 const loadConvs = safe(async () => {
   const list = await api('/conversations');
   $('#convs').innerHTML = list.length ? list.map((c) => `
-    <button class="row" data-id="${c.id}">
+    <button class="row${chatWith && String(chatWith.id) === String(c.id) ? ' active' : ''}" data-id="${c.id}">
       <div class="avatar">${esc(c.username[0].toUpperCase())}</div>
       <div class="grow"><div class="name">${esc(c.username)}</div><div class="sub">${esc(c.last_body || 'Dis bonjour !')}</div></div>
       ${c.unread ? `<span class="badge">${c.unread}</span>` : ''}
@@ -131,6 +133,7 @@ $('#search').addEventListener('input', () => {
 const openChat = safe(async (id) => {
   const d = await api('/messages/' + id);
   chatWith = d.user;
+  loadConvs();
   $('#chatName').textContent = d.user.username;
   $('#msgs').innerHTML = '';
   d.messages.forEach(addMsg);
