@@ -13,6 +13,9 @@ const JWT_SECRET = process.env.JWT_SECRET || 'secret-local-a-changer';
 const SIGMA_LOGIN_URL = process.env.SIGMA_LOGIN_URL || '';
 const PSEUDO_RE = /^[A-Za-z0-9_]{3,20}$/;
 const ADMIN_USERNAME = process.env.ADMIN_USERNAME || '';
+// Sons trolls : les ids doivent exister dans public/sounds.js
+const SOUND_IDS = ['airhorn', 'trombone', 'siren', 'error', 'ding', 'boing', 'laser', 'rimshot', 'prout', 'alarm'];
+const soundLast = new Map(); // anti-spam : un son toutes les 5 secondes par personne
 
 const app = express();
 const server = http.createServer(app);
@@ -670,6 +673,50 @@ app.get('/api/admin/log', ...admin, wrap(async (req, res) => {
   res.json(r.rows);
 }));
 
+/* ---------- Annonces (bandeau en haut de l'appli) ---------- */
+const ANN_KINDS = ['info', 'important', 'fete'];
+
+app.get('/api/announcements', auth, wrap(async (req, res) => {
+  const r = await pool.query(
+    'SELECT id, body, kind, created_at FROM announcements WHERE expires_at IS NULL OR expires_at > now() ORDER BY id DESC LIMIT 3');
+  res.json(r.rows);
+}));
+
+app.get('/api/admin/announcements', ...admin, wrap(async (req, res) => {
+  const r = await pool.query(
+    `SELECT id, body, kind, created_at, expires_at FROM announcements
+     WHERE expires_at IS NULL OR expires_at > now() ORDER BY id DESC LIMIT 30`);
+  res.json(r.rows);
+}));
+
+app.post('/api/admin/announcements', ...admin, wrap(async (req, res) => {
+  const body = String((req.body || {}).body || '').trim().slice(0, 500);
+  const kind = ANN_KINDS.includes(req.body.kind) ? req.body.kind : 'info';
+  const hours = Math.max(0, Math.min(parseInt(req.body.hours, 10) || 0, 24 * 90)); // 0 = illimitée
+  if (!body) return res.status(400).json({ error: 'Écris le texte de l\'annonce' });
+  const r = await pool.query(
+    `INSERT INTO announcements(body, kind, created_by, expires_at)
+     VALUES($1,$2,$3, CASE WHEN $4 = 0 THEN NULL ELSE now() + ($4 * interval '1 hour') END) RETURNING id, body, kind, created_at`,
+    [body, kind, req.user.id, hours]);
+  io.emit('announce', r.rows[0]); // affichage immédiat chez toutes les personnes connectées
+  res.json(r.rows[0]);
+}));
+
+app.delete('/api/admin/announcements/:id', ...admin, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  await pool.query('DELETE FROM announcements WHERE id=$1', [id]);
+  io.emit('announce_removed', { id });
+  res.json({ ok: true });
+}));
+
+/* Diffuser un son troll à toutes les personnes connectées (admin) */
+app.post('/api/admin/sound', ...admin, wrap(async (req, res) => {
+  const sound = (req.body || {}).sound;
+  if (!SOUND_IDS.includes(sound)) return res.status(400).json({ error: 'Son inconnu' });
+  io.emit('sound', { sound, from_id: req.user.id, from_name: req.user.username, broadcast: true });
+  res.json({ ok: true });
+}));
+
 /* Analyse automatique des séries déjà publiées (langage interdit / trop de liens) : les séries fautives sont masquées. */
 async function scanDecks() {
   const r = await pool.query(
@@ -787,6 +834,35 @@ io.on('connection', (socket) => {
       const msg = (await pool.query(MSG_SELECT + ' WHERE m.id=$1', [ins.rows[0].id])).rows[0];
       io.to('u:' + to).to('u:' + socket.user.id).emit('message', msg);
       await award(socket, body);
+    } catch (e) { console.error(e); }
+  });
+
+  /* Sons trolls envoyés dans une discussion. Rien n'est stocké. Garde-fous : compte non banni/sourdine,
+     un son toutes les 5 s, et en message privé il faut déjà avoir échangé un message avec la personne. */
+  socket.on('sound', async ({ to, group_id, sound } = {}) => {
+    try {
+      if (!SOUND_IDS.includes(sound)) return;
+      const me = (await pool.query('SELECT banned, muted_until, is_admin FROM users WHERE id=$1', [socket.user.id])).rows[0];
+      if (!me || me.banned) { socket.emit('blocked', { reason: 'Ce compte a été banni.' }); return socket.disconnect(); }
+      if (!me.is_admin) {
+        if (me.muted_until && new Date(me.muted_until) > new Date()) return socket.emit('blocked', { reason: 'Tu es en sourdine : pas de sons pour le moment.' });
+        if (Date.now() - (soundLast.get(socket.user.id) || 0) < 5000) return socket.emit('blocked', { reason: 'Doucement : un son toutes les 5 secondes.' });
+        soundLast.set(socket.user.id, Date.now());
+      }
+      const payload = { sound, from_id: socket.user.id, from_name: socket.user.username };
+      const gid = parseInt(group_id, 10);
+      if (gid) {
+        if (!(await isMember(gid, socket.user.id))) return;
+        const members = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1', [gid]);
+        io.to(members.rows.map((m) => 'u:' + m.user_id)).emit('sound', { ...payload, group_id: gid });
+      } else {
+        const peer = parseInt(to, 10);
+        if (!peer || peer === socket.user.id) return;
+        const talked = await pool.query(
+          'SELECT 1 FROM messages WHERE (sender_id=$1 AND receiver_id=$2) OR (sender_id=$2 AND receiver_id=$1) LIMIT 1', [socket.user.id, peer]);
+        if (!talked.rows[0]) return socket.emit('blocked', { reason: 'Échange d\'abord un message avec cette personne avant de lui envoyer un son.' });
+        io.to('u:' + peer).to('u:' + socket.user.id).emit('sound', { ...payload, to_id: peer });
+      }
     } catch (e) { console.error(e); }
   });
 
