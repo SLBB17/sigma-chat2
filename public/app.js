@@ -8,7 +8,7 @@ let me = null, socket = null, chatWith = null, lastConvs = [];
 let sigma = false, registerMode = false, deckView = 'public', editingId = null, shopType = 'name';
 let study = { cards: [], i: 0, flipped: false };
 const CAT = {}; // catalogue de cosmétiques : id -> objet
-let shop = { points: 0, today: 0, cap: 0, equipped: {}, owned: new Set(), catalog: [] };
+let shop = { points: 0, today: 0, cap: 0, equipped: {}, owned: new Set(), catalog: [], unlimited: false };
 
 function toast(m) {
   const t = $('#toast');
@@ -42,12 +42,14 @@ const avatarHTML = (username, o = {}, cls = '') =>
 async function loadShop() {
   const s = await api('/shop');
   s.catalog.forEach((i) => (CAT[i.id] = i));
-  shop = { points: s.points, today: s.today, cap: s.cap, equipped: s.equipped, owned: new Set(s.owned), catalog: s.catalog };
+  shop = { points: s.points, today: s.today, cap: s.cap, equipped: s.equipped, owned: new Set(s.owned), catalog: s.catalog, unlimited: !!s.unlimited };
   updatePoints();
 }
 function updatePoints() {
-  $$('.ptsval').forEach((e) => (e.textContent = shop.points));
-  $('#shopInfo').textContent = '1 point par message envoyé. Aujourd\'hui : ' + shop.today + ' / ' + shop.cap + ' points gagnés.';
+  $$('.ptsval').forEach((e) => (e.textContent = shop.unlimited ? '∞' : shop.points));
+  $('#shopInfo').textContent = shop.unlimited
+    ? 'Points illimités (administrateur) : tout est gratuit pour toi.'
+    : '1 point par message envoyé. Aujourd\'hui : ' + shop.today + ' / ' + shop.cap + ' points gagnés. Les trophées rapportent des points bonus.';
 }
 
 /* ---------- Connexion ---------- */
@@ -130,6 +132,11 @@ function connect() {
     if (!$('#tab-chats').hidden) loadConvs();
   });
   socket.on('blocked', (b) => toast(b.reason));
+  socket.on('trophy', (e) => {
+    shop.points = e.points; updatePoints();
+    toast('🏆 Trophée débloqué : ' + e.trophies.map((t) => t.name).join(', ') + (e.bonus ? ' (+' + e.bonus + ' points)' : ''));
+    if (!$('#tab-profile').hidden) loadTrophies();
+  });
   socket.on('points', (p) => { shop.points = p.points; shop.today = p.today; shop.cap = p.cap; updatePoints(); if (!$('#tab-shop').hidden) renderShop(); });
   socket.on('refresh', (e) => {
     if (!$('#tab-chats').hidden) loadConvs();
@@ -327,10 +334,10 @@ function renderShop() {
     const on = shop.equipped[i.type] === i.id;
     const btn = owned
       ? `<button class="btn small${on ? ' ghost' : ''}" data-eq="${i.id}" data-on="${on}">${on ? 'Retirer' : 'Équiper'}</button>`
-      : `<button class="btn small" data-buy="${i.id}" ${shop.points < i.price ? 'disabled title="Pas assez de points"' : ''}>Acheter</button>`;
+      : `<button class="btn small" data-buy="${i.id}" ${!shop.unlimited && shop.points < i.price ? 'disabled title="Pas assez de points"' : ''}>Acheter</button>`;
     return `<div class="row deck shopitem"><div class="prev">${previewHTML(i)}</div>
       <div class="top"><div class="grow"><div class="name">${esc(i.name)}</div>
-      <div class="sub">${owned ? (on ? 'Équipé' : 'Possédé') : '◆ ' + i.price + ' points'}</div></div>${btn}</div></div>`;
+      <div class="sub">${owned ? (on ? 'Équipé' : 'Possédé') : shop.unlimited ? 'Gratuit pour toi' : '◆ ' + i.price + ' points'}</div></div>${btn}</div></div>`;
   }).join('');
   $$('[data-buy]').forEach((b) => (b.onclick = safe(async () => {
     const r = await api('/shop/buy', 'POST', { itemId: b.dataset.buy });
@@ -350,7 +357,20 @@ function renderProfile() {
   $('#meAvatar').textContent = me.username[0].toUpperCase();
   $('#meAvatar').setAttribute('style', styleOf(shop.equipped.frame));
   $('#meName').innerHTML = nameHTML(me.username, myLook());
+  loadTrophies();
 }
+const loadTrophies = safe(async () => {
+  const list = await api('/trophies');
+  $('#trophyCount').textContent = '(' + list.filter((t) => t.earned_at).length + '/' + list.length + ')';
+  $('#trophyList').innerHTML = list.map((t) => {
+    const pct = Math.round((100 * t.progress) / t.goal);
+    return `<div class="row deck trophy ${t.tier}${t.earned_at ? ' got' : ''}">
+      <div class="ticon">${t.icon}</div>
+      <div class="grow"><div class="name">${esc(t.name)}</div><div class="sub wrap">${esc(t.desc)}</div>
+        <div class="bar"><span style="width:${pct}%"></span></div>
+        <div class="sub">${t.earned_at ? 'Débloqué' : t.progress + ' / ' + t.goal} · +${t.reward} points</div></div></div>`;
+  }).join('');
+});
 $('#logout').onclick = logout;
 $('#deleteAcc').onclick = safe(async () => {
   if (!confirm('Supprimer définitivement ton compte, tes messages, tes séries et tes points ?')) return;
@@ -438,7 +458,7 @@ $('#edSave').onclick = safe(async () => {
 
 const openStudy = safe(async (id) => {
   const d = await api('/decks/' + id);
-  study = { cards: d.cards, i: 0, flipped: false };
+  study = { id: d.id, cards: d.cards, i: 0, flipped: false, sent: false };
   $('#stTitle').textContent = d.title;
   $('#stMeta').textContent = 'par ' + d.author;
   renderCard();
@@ -450,6 +470,10 @@ function renderCard() {
   f.textContent = study.flipped ? c.back : c.front;
   f.classList.toggle('back', study.flipped);
   $('#stPos').textContent = (study.i + 1) + ' / ' + study.cards.length;
+  if (study.i === study.cards.length - 1 && !study.sent) { // dernière carte atteinte = série révisée (trophées)
+    study.sent = true;
+    api('/study', 'POST', { deckId: study.id }).catch(() => {});
+  }
 }
 $('#flash').onclick = () => { study.flipped = !study.flipped; renderCard(); };
 $('#flash').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('#flash').click(); } };
@@ -462,7 +486,7 @@ let adminView = 'reports';
 $$('#adminSeg button').forEach((b) => (b.onclick = () => {
   adminView = b.dataset.v;
   $$('#adminSeg button').forEach((x) => x.classList.toggle('on', x === b));
-  $('#adminSearchWrap').hidden = adminView !== 'users';
+  $('#adminSearchWrap').hidden = adminView !== 'users' && adminView !== 'decks';
   loadAdmin();
 }));
 let adminTimer;
@@ -491,6 +515,24 @@ const loadAdmin = safe(async () => {
           <button class="del" data-a="ban" data-id="${r.id}" data-confirm="Bannir l'auteur ?">Bannir l'auteur</button>
         </div></div>`).join('') : '<p class="empty">Aucun signalement ouvert.</p>';
     $$('[data-a]', box).forEach((b) => adminAct(b, (d) => api('/admin/reports/' + d.id + '/resolve', 'POST', { action: d.a })));
+  } else if (adminView === 'decks') {
+    const list = await api('/admin/decks?q=' + encodeURIComponent($('#adminSearch').value.trim()));
+    box.innerHTML = '<button class="btn ghost full" id="scanBtn">Analyser toutes les séries publiées</button>' + (list.length ? list.map((d) => `
+      <div class="row deck"><div class="top" data-open="${d.id}"><div class="grow"><div class="name">${esc(d.title)}</div>
+        <div class="sub">par ${esc(d.author)}, ${d.count} carte(s), ${d.reports} signalement(s)</div></div>
+        ${d.hidden ? '<span class="tag">Masquée</span>' : ''}</div>
+        <div class="acts">
+          <button data-d="hide" data-id="${d.id}" data-state="${d.hidden}">${d.hidden ? 'Réafficher' : 'Masquer'}</button>
+          <button class="del" data-d="del" data-id="${d.id}" data-confirm="Supprimer cette série ?">Supprimer</button></div></div>`).join('')
+      : '<p class="empty">Aucune série publiée.</p>');
+    $('#scanBtn').onclick = safe(async () => {
+      const r = await api('/admin/decks/scan', 'POST');
+      toast(r.scanned + ' séries analysées, ' + r.hidden + ' masquée(s)'); loadAdmin();
+    });
+    $$('[data-open]', box).forEach((e) => (e.onclick = () => openStudy(e.dataset.open)));
+    $$('[data-d]', box).forEach((b) => adminAct(b, (d) => d.d === 'hide'
+      ? api('/admin/decks/' + d.id + '/hide', 'POST', { hidden: d.state !== 'true' })
+      : api('/admin/decks/' + d.id, 'DELETE')));
   } else if (adminView === 'users') {
     const list = await api('/admin/users?q=' + encodeURIComponent($('#adminSearch').value.trim()));
     box.innerHTML = list.length ? list.map((u) => `
