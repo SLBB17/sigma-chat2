@@ -109,7 +109,27 @@ async function init() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
     CREATE INDEX IF NOT EXISTS chat_group_messages_group ON chat_group_messages (group_id, id);
+
+    -- Trophées
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS msg_count INT NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS points_total INT NOT NULL DEFAULT 0;
+    CREATE TABLE IF NOT EXISTS user_trophies (
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      trophy_id TEXT NOT NULL,
+      earned_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, trophy_id)
+    );
+    CREATE TABLE IF NOT EXISTS study_log (
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      deck_id INT NOT NULL REFERENCES decks(id) ON DELETE CASCADE,
+      day DATE NOT NULL,
+      PRIMARY KEY (user_id, deck_id, day)
+    );
   `);
+  // Comptes existants : on reprend le nombre de messages déjà envoyés pour les trophées
+  await pool.query(`UPDATE users u SET msg_count =
+    (SELECT COUNT(*) FROM messages m WHERE m.sender_id = u.id) + (SELECT COUNT(*) FROM chat_group_messages g WHERE g.sender_id = u.id)
+    WHERE u.msg_count = 0`);
 }
 
 module.exports = { pool, init };
