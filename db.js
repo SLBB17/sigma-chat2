@@ -70,6 +70,45 @@ async function init() {
       detail TEXT NOT NULL DEFAULT '',
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+
+    -- Points et cosmétiques
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS points INT NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS points_today INT NOT NULL DEFAULT 0;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS points_day DATE;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS eq_name TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS eq_bubble TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS eq_badge TEXT;
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS eq_frame TEXT;
+    CREATE TABLE IF NOT EXISTS user_cosmetics (
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      item_id TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, item_id)
+    );
+
+    -- Groupes
+    CREATE TABLE IF NOT EXISTS chat_groups (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      owner_id INT REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE TABLE IF NOT EXISTS chat_group_members (
+      group_id INT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      joined_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      from_id INT NOT NULL DEFAULT 0,
+      last_read_id INT NOT NULL DEFAULT 0,
+      PRIMARY KEY (group_id, user_id)
+    );
+    CREATE TABLE IF NOT EXISTS chat_group_messages (
+      id SERIAL PRIMARY KEY,
+      group_id INT NOT NULL REFERENCES chat_groups(id) ON DELETE CASCADE,
+      sender_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS chat_group_messages_group ON chat_group_messages (group_id, id);
   `);
 }
 
