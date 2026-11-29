@@ -17,7 +17,7 @@ Les tables sont créées automatiquement au premier démarrage.
 1. Crée un nouveau dépôt (New repository), par exemple `sigma-chat`.
 2. Ajoute les fichiers en gardant EXACTEMENT cette arborescence :
    ```
-   package.json   server.js   db.js   render.yaml   .gitignore   README.md
+   package.json   server.js   db.js   moderation.js   cosmetics.js   trophies.js   render.yaml   .gitignore   README.md
    public/index.html  public/style.css  public/app.js
    public/manifest.json  public/icon.svg  public/sw.js
    ```
@@ -51,6 +51,43 @@ Le plan gratuit met le service en veille après ~15 min sans visite : le premier
 
 ### Règle des pseudos
 Un pseudo pris ne peut être repris par personne. Il redevient libre uniquement si le compte est supprimé (Profil > Supprimer mon compte).
+
+### Groupes
+Onglet **Discussions** > **Nouveau groupe** : donne un nom, ajoute des membres (tes contacts ou une recherche par pseudo) et crée.
+Il n'existe aucun groupe par défaut : ce sont les utilisateurs qui les créent.
+- Le créateur est propriétaire : il peut renommer le groupe, ajouter ou retirer des membres, et supprimer le groupe.
+- Chaque membre peut quitter le groupe quand il veut. Si le propriétaire part, le plus ancien membre le remplace ; un groupe vide est supprimé.
+- Un nouveau membre ne voit pas les messages écrits avant son arrivée.
+- Limites (modifiables en haut de la section « Groupes » dans `server.js`) : 50 membres par groupe, 10 groupes créés par personne.
+- La modération automatique, les signalements (bouton « Signaler » sous un message) et les points s'appliquent aussi aux groupes.
+
+### Points et cosmétiques
+- Chaque message envoyé (privé ou de groupe) et accepté par la modération rapporte **1 point** (3 caractères minimum).
+- Pour éviter qu'on « farme » des points, il y a un plafond par jour : 200 points par défaut. Change-le avec la variable `POINTS_DAILY_CAP` sur Render.
+- Onglet **Boutique** : pseudos colorés, bulles de message, badges (emoji devant le pseudo) et cadres d'avatar. On les achète avec les points, puis on les équipe ou on les retire. Les autres utilisateurs voient tes cosmétiques dans les discussions.
+- Le catalogue (noms, prix, styles) se modifie dans `cosmetics.js` : copie une ligne, change l'`id` (unique), le nom, le prix et le style.
+- Un message refusé par la modération ne rapporte aucun point.
+
+### Trophées
+Dans l'onglet **Profil**, 20 trophées avec une barre de progression : messages envoyés, séries créées/publiées/révisées, groupes, contacts, achats, points gagnés, ancienneté du compte.
+- Un trophée se débloque une seule fois, rapporte des points bonus (de 5 à 200) et prévient en direct : « Trophée débloqué : … ».
+- Une série compte comme « révisée » quand on arrive à sa dernière carte (une fois par jour et par série).
+- Les comptes existants récupèrent leur nombre de messages déjà envoyés au premier démarrage.
+- Pour ajouter ou changer un trophée : modifie `trophies.js` (copie une ligne, change l'`id`, la statistique `metric` et l'objectif `goal`).
+
+### Modération des cartes (séries)
+- **À la publication** : une série publiée est refusée si elle contient un mot interdit (titre, description, recto ou verso) ou plus de 3 liens. Chaque tentative donne un avertissement, avec le même barème que les messages (sourdine puis bannissement automatique). Une personne en sourdine ne peut pas publier.
+- **Anti-abus** : 20 publications ou modifications de séries publiées par heure et par personne.
+- **Signalements** : bouton « Signaler » sur chaque série publiée. À 3 signalements de personnes différentes, la série est masquée automatiquement jusqu'à décision d'un admin.
+- **Analyse automatique** : au démarrage du serveur, et à la demande avec le bouton « Analyser toutes les séries publiées » (Admin > Séries), toutes les séries déjà publiées sont vérifiées ; celles qui enfreignent les règles sont masquées. Utile après avoir ajouté des mots dans `BANNED_WORDS`.
+- **Onglet Admin > Séries** : liste des séries publiées ou masquées (les plus signalées en premier), avec Masquer / Réafficher / Supprimer, et ouverture d'une série pour la lire.
+- Les infractions apparaissent dans Admin > Journal.
+
+### Points illimités pour l'admin
+Le compte admin a des points illimités : affichage « ∞ », tous les objets de la boutique sont gratuits, et il n'a pas de plafond quotidien. Rien n'est débité de son solde.
+
+### Polices
+Titres en **Playfair Display** (élégance dorée) et texte en **Inter** (lisibilité maximale sur écran, accents français inclus), chargées depuis Google Fonts. Si le chargement échoue, le site utilise les polices du système sans rien casser. Pour les changer : modifie le lien Google Fonts dans `public/index.html` et les variables `--serif` et `--sans` au début de `public/style.css`.
 
 ### Compte administrateur
 Dans Render > **Environment**, ajoute :
