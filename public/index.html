@@ -7,6 +7,9 @@
   <meta name="theme-color" content="#000000">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -25,7 +28,10 @@
 
 <div id="app" hidden>
   <section id="tab-chats" class="tab">
-    <header><h2>Discussions</h2></header>
+    <header>
+      <h2>Discussions</h2>
+      <button id="newGroup" class="btn small">Nouveau groupe</button>
+    </header>
     <div class="pad"><input id="search" placeholder="Chercher un pseudo pour l'ajouter…" autocomplete="off"></div>
     <div id="results" class="list"></div>
     <div id="convs" class="list"></div>
@@ -44,14 +50,30 @@
     <div id="decks" class="list grid"></div>
   </section>
 
+  <section id="tab-shop" class="tab" hidden>
+    <header>
+      <h2>Boutique</h2>
+      <span class="pts">◆ <b class="ptsval">0</b> points</span>
+    </header>
+    <p id="shopInfo" class="pad muted small-text"></p>
+    <div class="seg" id="shopSeg">
+      <button data-t="name" class="on">Pseudos</button>
+      <button data-t="bubble">Bulles</button>
+      <button data-t="badge">Badges</button>
+      <button data-t="frame">Cadres</button>
+    </div>
+    <div id="shopList" class="list grid"></div>
+  </section>
+
   <section id="tab-profile" class="tab" hidden>
     <header><h2>Profil</h2></header>
     <div class="pad">
       <div class="avatar big" id="meAvatar"></div>
       <p id="meName" class="me-name"></p>
+      <p class="pts">◆ <b class="ptsval">0</b> points</p>
       <button id="logout" class="btn ghost">Se déconnecter</button>
       <button id="deleteAcc" class="btn danger">Supprimer mon compte</button>
-      <p class="muted small-text">Supprimer ton compte efface tes messages, tes séries et libère ton pseudo.</p>
+      <p class="muted small-text">Supprimer ton compte efface tes messages, tes séries, tes points et tes cosmétiques, et libère ton pseudo.</p>
     </div>
   </section>
 
@@ -71,6 +93,7 @@
     <div class="brand">Sigma Chat</div>
     <button data-tab="chats" class="on">Discussions</button>
     <button data-tab="cards">Cartes</button>
+    <button data-tab="shop">Boutique</button>
     <button data-tab="profile">Profil</button>
     <button data-tab="admin" id="adminTabBtn" hidden>Admin</button>
   </nav>
@@ -81,12 +104,49 @@
   <header>
     <button id="chatBack" class="icon" aria-label="Retour">‹</button>
     <h2 id="chatName"></h2>
+    <button id="groupInfoBtn" class="btn ghost small" hidden>Infos</button>
   </header>
   <div id="msgs"></div>
   <form id="sendForm">
     <input id="msgInput" placeholder="Écris un message" autocomplete="off" maxlength="2000">
     <button class="btn">Envoyer</button>
   </form>
+</section>
+
+<section id="groupNew" class="overlay" hidden>
+  <header>
+    <button id="gnBack" class="icon" aria-label="Retour">‹</button>
+    <h2>Nouveau groupe</h2>
+  </header>
+  <div class="scroll pad">
+    <input id="gnName" placeholder="Nom du groupe" maxlength="40">
+    <div id="gnChips" class="chips"></div>
+    <input id="gnSearch" placeholder="Chercher un pseudo à ajouter…" autocomplete="off">
+    <div id="gnList" class="list"></div>
+    <button id="gnCreate" class="btn">Créer le groupe</button>
+  </div>
+</section>
+
+<section id="groupInfo" class="overlay" hidden>
+  <header>
+    <button id="giBack" class="icon" aria-label="Retour">‹</button>
+    <h2 id="giTitle">Infos du groupe</h2>
+  </header>
+  <div class="scroll pad">
+    <div id="giRename" hidden>
+      <input id="giName" maxlength="40">
+      <button id="giSave" class="btn ghost">Renommer</button>
+    </div>
+    <h3 class="sect">Membres</h3>
+    <div id="giMembers" class="list"></div>
+    <div id="giAdd" hidden>
+      <h3 class="sect">Ajouter un membre</h3>
+      <input id="giSearch" placeholder="Chercher un pseudo…" autocomplete="off">
+      <div id="giResults" class="list"></div>
+    </div>
+    <button id="giLeave" class="btn danger">Quitter le groupe</button>
+    <button id="giDelete" class="btn danger" hidden>Supprimer le groupe</button>
+  </div>
 </section>
 
 <section id="editor" class="overlay" hidden>
