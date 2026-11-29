@@ -8,12 +8,13 @@
   --text: #f3ecda;
   --muted: #a59b82;
   --danger: #d9534f;
-  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
-  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  /* Polices : Playfair Display (titres, élégance dorée) + Inter (texte, très lisible sur écran). Repli sur les polices du système. */
+  --serif: "Playfair Display", "Iowan Old Style", Palatino, Georgia, serif;
+  --sans: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
-html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 16px; }
+html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 16px; line-height: 1.45; -webkit-font-smoothing: antialiased; font-feature-settings: 'cv11', 'ss01'; }
 body { max-width: 560px; margin: 0 auto; position: relative; border-inline: 1px solid var(--line); }
 h1, h2 { font-family: var(--serif); font-weight: 600; letter-spacing: .01em; }
 h1 { font-size: 2.4rem; color: var(--gold); }
@@ -116,7 +117,7 @@ header {
 .flash {
   min-height: 240px; display: grid; place-items: center; text-align: center; padding: 1.5rem;
   background: var(--surface); border: 1px solid var(--gold-soft); border-radius: 16px; cursor: pointer;
-  font-family: var(--serif); font-size: 1.5rem; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere;
+  font-family: var(--sans); font-weight: 500; font-size: 1.4rem; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .flash.back { background: var(--gold); color: #000; border-color: var(--gold); }
 .study-nav { display: flex; align-items: center; justify-content: space-between; gap: .6rem; }
@@ -180,10 +181,38 @@ header {
   #chatBack { display: none; }
   #chatEmpty { display: grid; place-items: center; position: fixed; inset: 0 0 0 calc(var(--side) + var(--list)); color: var(--muted); font-family: var(--serif); font-size: 1.2rem; border-left: 1px solid var(--line); }
   .msg { max-width: 65%; }
-  #editor, #study {
+  #editor, #study, #groupNew, #groupInfo {
     inset: 4vh auto 4vh 50%; transform: translateX(-50%); width: min(720px, 92vw); max-width: none; margin: 0;
     border: 1px solid var(--gold-soft); border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .75);
   }
   #toast { bottom: 1.5rem; }
 }
 @media (min-width: 1400px) { :root { --list: 400px; } }
+
+/* ===== Cosmétiques, groupes, boutique ===== */
+.uname { font-weight: 600; }
+.bdg { margin-right: .25rem; }
+.big-emoji { font-size: 2rem; line-height: 1; }
+.who { font-size: .75rem; font-weight: 600; margin-bottom: .15rem; }
+.avatar { border-width: 1px; border-style: solid; }
+.avatar.group { font-size: 1.2rem; }
+.pts { color: var(--gold); font-weight: 600; }
+p.pts { margin-bottom: 1rem; }
+.overlay header h2 { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+#chatName .small-text { font-family: var(--sans); font-weight: 400; margin-left: .3rem; }
+.sect { font-family: var(--serif); font-size: 1.05rem; color: var(--gold); margin: 1.2rem 0 .4rem; }
+.row.static { cursor: default; }
+.row.static:hover { background: none; }
+.mini { background: none; border: 1px solid var(--gold-soft); color: var(--gold); border-radius: 8px; padding: .3rem .6rem; font-size: .8rem; cursor: pointer; }
+.mini.del { border-color: var(--danger); color: var(--danger); }
+.chips { display: flex; flex-wrap: wrap; gap: .4rem; margin-bottom: .6rem; }
+.chip { background: var(--surface-2); border: 1px solid var(--gold-soft); color: var(--text); border-radius: 999px; padding: .3rem .8rem; font-size: .85rem; cursor: pointer; }
+#giRename { display: flex; gap: .5rem; align-items: flex-start; }
+#giRename input { margin: 0; }
+.shopitem { gap: .7rem; }
+.shopitem .prev { display: flex; align-items: center; justify-content: center; min-height: 64px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: .6rem; font-size: 1.1rem; }
+.shopitem .prev .msg { margin: 0; max-width: 100%; }
+.btn:disabled { opacity: .4; cursor: not-allowed; }
+@media (max-width: 599px) {
+  #tabbar button { font-size: .78rem; padding-inline: .2rem; }
+}
