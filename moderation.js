@@ -88,4 +88,14 @@ function checkMessage(userId, body) {
   return { ok: true };
 }
 
-module.exports = { badWords, checkMessage, countLinks };
+/* Anti-abus des publications de séries : 20 publications ou modifications de séries publiées par heure. */
+const publishLog = new Map();
+function allowPublish(userId) {
+  const now = Date.now();
+  const arr = (publishLog.get(userId) || []).filter((t) => now - t < 3600000);
+  if (arr.length >= 20) { publishLog.set(userId, arr); return false; }
+  arr.push(now); publishLog.set(userId, arr);
+  return true;
+}
+
+module.exports = { badWords, checkMessage, countLinks, allowPublish };
