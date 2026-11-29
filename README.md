@@ -86,6 +86,20 @@ Dans l'onglet **Profil**, 20 trophées avec une barre de progression : messages 
 ### Points illimités pour l'admin
 Le compte admin a des points illimités : affichage « ∞ », tous les objets de la boutique sont gratuits, et il n'a pas de plafond quotidien. Rien n'est débité de son solde.
 
+### Annonces
+Connecté en admin : onglet **Admin > Annonces**. Écris le texte (500 caractères max), choisis le type (Info, Important, Fête) et la durée (1 h, 24 h, 7 jours ou illimitée), puis **Publier**.
+- L'annonce s'affiche immédiatement en bandeau tout en haut de l'appli chez toutes les personnes connectées, et chez les autres à leur prochaine connexion.
+- Jusqu'à 3 annonces sont visibles en même temps. Chaque personne peut fermer une annonce avec la croix (elle ne réapparaît pas pour elle).
+- Tu peux supprimer une annonce à tout moment dans la même vue.
+
+### Sons trolls
+Dans une discussion (privée ou de groupe), le bouton **🔊** à gauche du champ de message ouvre une grille de 10 sons : Klaxon, Trombone triste, Sirène, Erreur, Victoire, Boing, Laser, Ba-dum-tss, Prout, Alarme. Un clic le joue chez tous les membres de la discussion.
+- Les sons sont fabriqués par le navigateur (aucun fichier audio, aucun droit d'auteur) : ils se trouvent dans `public/sounds.js`.
+- Garde-fous : un son toutes les 5 secondes par personne ; en message privé, il faut déjà avoir échangé un message avec la personne ; les comptes banni ou en sourdine ne peuvent pas en envoyer ; chacun peut désactiver la réception dans **Profil > Recevoir les sons trolls**.
+- **Admin > Annonces** contient aussi des boutons pour diffuser un son à toutes les personnes connectées.
+- Ajouter un son : ajoute une entrée dans `public/sounds.js` et son id dans `SOUND_IDS` en haut de `server.js`.
+- Le navigateur n'autorise le son qu'après un premier clic ou toucher sur la page, ce qui arrive naturellement à la connexion.
+
 ### Polices
 Titres en **Playfair Display** (élégance dorée) et texte en **Inter** (lisibilité maximale sur écran, accents français inclus), chargées depuis Google Fonts. Si le chargement échoue, le site utilise les polices du système sans rien casser. Pour les changer : modifie le lien Google Fonts dans `public/index.html` et les variables `--serif` et `--sans` au début de `public/style.css`.
 
