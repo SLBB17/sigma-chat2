@@ -4,9 +4,11 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '
 const hm = (d) => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
 let token = localStorage.getItem('token');
-let me = null, socket = null, chatWith = null;
-let sigma = false, registerMode = false, deckView = 'public', editingId = null;
+let me = null, socket = null, chatWith = null, lastConvs = [];
+let sigma = false, registerMode = false, deckView = 'public', editingId = null, shopType = 'name';
 let study = { cards: [], i: 0, flipped: false };
+const CAT = {}; // catalogue de cosmétiques : id -> objet
+let shop = { points: 0, today: 0, cap: 0, equipped: {}, owned: new Set(), catalog: [] };
 
 function toast(m) {
   const t = $('#toast');
@@ -27,6 +29,27 @@ async function api(path, method = 'GET', body) {
 }
 const safe = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 
+/* ---------- Cosmétiques (affichage) ---------- */
+const styleOf = (id) => (id && CAT[id] && CAT[id].css) || '';
+const myLook = () => ({ eq_name: shop.equipped.name, eq_bubble: shop.equipped.bubble, eq_badge: shop.equipped.badge, eq_frame: shop.equipped.frame });
+function nameHTML(username, o = {}) {
+  const b = o.eq_badge && CAT[o.eq_badge] ? `<span class="bdg">${CAT[o.eq_badge].emoji}</span>` : '';
+  return `${b}<span class="uname" style="${styleOf(o.eq_name)}">${esc(username)}</span>`;
+}
+const avatarHTML = (username, o = {}, cls = '') =>
+  `<div class="avatar ${cls}" style="${styleOf(o.eq_frame)}">${esc(username[0].toUpperCase())}</div>`;
+
+async function loadShop() {
+  const s = await api('/shop');
+  s.catalog.forEach((i) => (CAT[i.id] = i));
+  shop = { points: s.points, today: s.today, cap: s.cap, equipped: s.equipped, owned: new Set(s.owned), catalog: s.catalog };
+  updatePoints();
+}
+function updatePoints() {
+  $$('.ptsval').forEach((e) => (e.textContent = shop.points));
+  $('#shopInfo').textContent = '1 point par message envoyé. Aujourd\'hui : ' + shop.today + ' / ' + shop.cap + ' points gagnés.';
+}
+
 /* ---------- Connexion ---------- */
 function setAuthMode() {
   $('#authBtn').textContent = registerMode ? 'Créer mon compte' : 'Se connecter';
@@ -38,17 +61,18 @@ $('#switch').onclick = () => { registerMode = !registerMode; setAuthMode(); };
 $('#authBtn').onclick = async () => {
   try {
     const d = await api(registerMode ? '/register' : '/login', 'POST', { username: $('#authUser').value.trim(), password: $('#authPass').value });
-    token = d.token; localStorage.setItem('token', token); me = d.user;
-    start();
+    token = d.token; localStorage.setItem('token', token);
+    await start();
   } catch (e) { $('#authErr').textContent = e.message; }
 };
 $('#authPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#authBtn').click(); });
 
 function logout() {
-  token = null; me = null; localStorage.removeItem('token');
+  token = null; me = null; chatWith = null; localStorage.removeItem('token');
   if (socket) socket.disconnect();
   $('#adminTabBtn').hidden = true;
-  $('#app').hidden = true; $('#chat').hidden = $('#editor').hidden = $('#study').hidden = true;
+  $('#app').hidden = true;
+  $$('.overlay').forEach((o) => (o.hidden = true));
   $('#auth').hidden = false;
 }
 
@@ -60,16 +84,16 @@ async function boot() {
     $('#authHint').textContent = 'Connecte-toi avec ton compte Sigma Exchange.';
   }
   setAuthMode();
-  if (token) { try { me = await api('/me'); return start(); } catch {} }
+  if (token) { try { await start(); return; } catch {} }
   $('#auth').hidden = false;
 }
 
-function start() {
+async function start() {
+  me = await api('/me');
+  await loadShop();
   $('#auth').hidden = true; $('#app').hidden = false;
-  $('#meName').textContent = me.username;
-  $('#meAvatar').textContent = me.username[0].toUpperCase();
   $('#adminTabBtn').hidden = !me.is_admin;
-  connect(); loadConvs(); showTab('chats');
+  connect(); showTab('chats');
 }
 
 /* ---------- Onglets ---------- */
@@ -80,6 +104,8 @@ function showTab(name) {
   if (name !== 'chats' && chatWith) { chatWith = null; $('#chat').hidden = true; }
   if (name === 'chats') loadConvs();
   if (name === 'cards') loadDecks();
+  if (name === 'shop') renderShop();
+  if (name === 'profile') renderProfile();
   if (name === 'admin') loadAdmin();
 }
 $$('#tabbar button').forEach((b) => (b.onclick = () => showTab(b.dataset.tab)));
@@ -90,66 +116,101 @@ function connect() {
   socket = io({ auth: { token } });
   socket.on('message', (m) => {
     const other = m.sender_id === me.id ? m.receiver_id : m.sender_id;
-    if (chatWith && chatWith.id === other) {
+    if (chatWith && chatWith.kind === 'user' && chatWith.id === other) {
       addMsg(m);
       if (m.sender_id !== me.id) api('/read/' + other, 'POST').catch(() => {});
     } else if (m.sender_id !== me.id) toast('Nouveau message');
     if (!$('#tab-chats').hidden) loadConvs();
   });
+  socket.on('group_message', (m) => {
+    if (chatWith && chatWith.kind === 'group' && chatWith.id === m.group_id) {
+      addMsg(m);
+      if (m.sender_id !== me.id) api('/groups/' + m.group_id + '/read', 'POST').catch(() => {});
+    } else if (m.sender_id !== me.id) toast('Nouveau message de groupe');
+    if (!$('#tab-chats').hidden) loadConvs();
+  });
   socket.on('blocked', (b) => toast(b.reason));
+  socket.on('points', (p) => { shop.points = p.points; shop.today = p.today; shop.cap = p.cap; updatePoints(); if (!$('#tab-shop').hidden) renderShop(); });
+  socket.on('refresh', (e) => {
+    if (!$('#tab-chats').hidden) loadConvs();
+    if (chatWith && chatWith.kind === 'group' && chatWith.id === e.group_id) refreshGroup();
+  });
 }
 
 /* ---------- Discussions ---------- */
 const loadConvs = safe(async () => {
-  const list = await api('/conversations');
-  $('#convs').innerHTML = list.length ? list.map((c) => `
-    <button class="row${chatWith && String(chatWith.id) === String(c.id) ? ' active' : ''}" data-id="${c.id}">
-      <div class="avatar">${esc(c.username[0].toUpperCase())}</div>
-      <div class="grow"><div class="name">${esc(c.username)}</div><div class="sub">${esc(c.last_body || 'Dis bonjour !')}</div></div>
-      ${c.unread ? `<span class="badge">${c.unread}</span>` : ''}
-    </button>`).join('') : '<p class="empty">Aucune discussion. Cherche un pseudo ci-dessus pour commencer.</p>';
-  $$('#convs .row').forEach((r) => (r.onclick = () => openChat(r.dataset.id)));
+  lastConvs = await api('/conversations');
+  $('#convs').innerHTML = lastConvs.length ? lastConvs.map((c) => {
+    const g = c.kind === 'group';
+    const active = chatWith && chatWith.kind === c.kind && String(chatWith.id) === String(c.id);
+    return `<button class="row${active ? ' active' : ''}" data-kind="${c.kind}" data-id="${c.id}">
+      ${g ? '<div class="avatar group">👥</div>' : avatarHTML(c.username, c)}
+      <div class="grow"><div class="name">${g ? esc(c.name) : nameHTML(c.username, c)}</div>
+      <div class="sub">${esc(c.last_body || (g ? c.members + ' membres' : 'Dis bonjour !'))}</div></div>
+      ${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</button>`;
+  }).join('') : '<p class="empty">Aucune discussion. Cherche un pseudo ci-dessus ou crée un groupe.</p>';
+  $$('#convs .row').forEach((r) => (r.onclick = () => (r.dataset.kind === 'group' ? openGroup(r.dataset.id) : openChat(r.dataset.id))));
 });
 
-let searchTimer;
-$('#search').addEventListener('input', () => {
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(safe(async () => {
-    const q = $('#search').value.trim();
-    if (q.length < 2) { $('#results').innerHTML = ''; return; }
-    const users = await api('/users/search?q=' + encodeURIComponent(q));
-    $('#results').innerHTML = users.length ? users.map((u) => `
-      <button class="row" data-id="${u.id}"><div class="avatar">${esc(u.username[0].toUpperCase())}</div>
-      <div class="grow"><div class="name">${esc(u.username)}</div><div class="sub">Ajouter et écrire</div></div></button>`).join('')
-      : '<p class="empty">Aucun pseudo trouvé.</p>';
-    $$('#results .row').forEach((r) => (r.onclick = safe(async () => {
-      await api('/contacts', 'POST', { userId: r.dataset.id });
-      $('#search').value = ''; $('#results').innerHTML = '';
-      openChat(r.dataset.id);
-    })));
-  }), 250);
+function userRows(users, hint) {
+  return users.length ? users.map((u) => `
+    <button class="row" data-id="${u.id}" data-n="${esc(u.username)}">${avatarHTML(u.username, u)}
+    <div class="grow"><div class="name">${nameHTML(u.username, u)}</div>${hint ? `<div class="sub">${hint}</div>` : ''}</div></button>`).join('')
+    : '<p class="empty">Aucun pseudo trouvé.</p>';
+}
+function debounceSearch(input, onResults) {
+  let t;
+  input.addEventListener('input', () => {
+    clearTimeout(t);
+    t = setTimeout(safe(async () => {
+      const q = input.value.trim();
+      onResults(q.length < 2 ? null : await api('/users/search?q=' + encodeURIComponent(q)));
+    }), 250);
+  });
+}
+debounceSearch($('#search'), (users) => {
+  if (!users) { $('#results').innerHTML = ''; return; }
+  $('#results').innerHTML = userRows(users, 'Ajouter et écrire');
+  $$('#results .row').forEach((r) => (r.onclick = safe(async () => {
+    await api('/contacts', 'POST', { userId: r.dataset.id });
+    $('#search').value = ''; $('#results').innerHTML = '';
+    openChat(r.dataset.id);
+  })));
 });
 
+function renderChatHeader() {
+  const g = chatWith.kind === 'group';
+  $('#chatName').innerHTML = g ? esc(chatWith.name) + ' <span class="muted small-text">' + chatWith.members.length + ' membres</span>' : nameHTML(chatWith.username, chatWith);
+  $('#groupInfoBtn').hidden = !g;
+}
 const openChat = safe(async (id) => {
   const d = await api('/messages/' + id);
-  chatWith = d.user;
-  loadConvs();
-  $('#chatName').textContent = d.user.username;
-  $('#msgs').innerHTML = '';
-  d.messages.forEach(addMsg);
-  $('#chat').hidden = false;
-  $('#msgInput').focus();
+  chatWith = { kind: 'user', ...d.user };
+  renderChatHeader();
+  $('#msgs').innerHTML = ''; d.messages.forEach(addMsg);
+  $('#chat').hidden = false; $('#msgInput').focus(); loadConvs();
+});
+const openGroup = safe(async (id) => {
+  const d = await api('/groups/' + id);
+  chatWith = { kind: 'group', id: d.group.id, name: d.group.name, owner_id: d.group.owner_id, members: d.members };
+  renderChatHeader();
+  $('#msgs').innerHTML = ''; d.messages.forEach(addMsg);
+  $('#chat').hidden = false; $('#msgInput').focus(); loadConvs();
 });
 function addMsg(m) {
+  const mine = m.sender_id === me.id;
   const div = document.createElement('div');
-  div.className = 'msg ' + (m.sender_id === me.id ? 'out' : 'in');
-  div.innerHTML = esc(m.body) + '<time>' + hm(m.created_at) + '</time>';
-  if (m.sender_id !== me.id) {
+  div.className = 'msg ' + (mine ? 'out' : 'in');
+  const bub = styleOf(m.eq_bubble);
+  if (bub) div.setAttribute('style', bub);
+  const who = chatWith && chatWith.kind === 'group' && !mine ? `<div class="who">${nameHTML(m.sender_name, m)}</div>` : '';
+  div.innerHTML = who + esc(m.body) + '<time>' + hm(m.created_at) + '</time>';
+  if (!mine) {
     const b = document.createElement('button');
     b.className = 'rep'; b.textContent = 'Signaler';
     b.onclick = safe(async () => {
       if (!confirm('Signaler ce message aux modérateurs ?')) return;
-      await api('/reports', 'POST', { type: 'message', id: m.id });
+      await api('/reports', 'POST', { type: chatWith.kind === 'group' ? 'gmessage' : 'message', id: m.id });
       toast('Message signalé');
     });
     div.append(b);
@@ -157,19 +218,149 @@ function addMsg(m) {
   $('#msgs').append(div);
   $('#msgs').scrollTop = 1e9;
 }
-$('#chatBack').onclick = () => { chatWith = null; $('#chat').hidden = true; loadConvs(); };
+$('#chatBack').onclick = () => { chatWith = null; $('#chat').hidden = true; $('#groupInfo').hidden = true; loadConvs(); };
 $('#sendForm').onsubmit = (e) => {
   e.preventDefault();
   const body = $('#msgInput').value.trim();
   if (!body || !chatWith) return;
-  socket.emit('message', { to: chatWith.id, body });
+  if (chatWith.kind === 'group') socket.emit('group_message', { group_id: chatWith.id, body });
+  else socket.emit('message', { to: chatWith.id, body });
   $('#msgInput').value = '';
 };
 
+/* ---------- Groupes : création ---------- */
+const gn = { members: new Map(), results: null };
+function renderGn() {
+  $('#gnChips').innerHTML = [...gn.members].map(([id, n]) => `<button class="chip" data-id="${id}">${esc(n)} ×</button>`).join('');
+  const source = gn.results || lastConvs.filter((c) => c.kind === 'user');
+  const list = source.filter((u) => !gn.members.has(u.id));
+  $('#gnList').innerHTML = list.length ? userRows(list, 'Toucher pour ajouter')
+    : `<p class="empty">${gn.results ? 'Aucun pseudo trouvé.' : 'Cherche un pseudo pour ajouter des membres.'}</p>`;
+  $$('#gnChips .chip').forEach((c) => (c.onclick = () => { gn.members.delete(Number(c.dataset.id)); renderGn(); }));
+  $$('#gnList .row').forEach((r) => (r.onclick = () => { gn.members.set(Number(r.dataset.id), r.dataset.n); renderGn(); }));
+}
+$('#newGroup').onclick = () => {
+  gn.members = new Map(); gn.results = null;
+  $('#gnName').value = ''; $('#gnSearch').value = '';
+  renderGn(); $('#groupNew').hidden = false;
+};
+debounceSearch($('#gnSearch'), (users) => { gn.results = users; renderGn(); });
+$('#gnBack').onclick = () => ($('#groupNew').hidden = true);
+$('#gnCreate').onclick = safe(async () => {
+  const d = await api('/groups', 'POST', { name: $('#gnName').value, members: [...gn.members.keys()] });
+  $('#groupNew').hidden = true; toast('Groupe créé');
+  openGroup(d.id);
+});
+
+/* ---------- Groupes : infos et gestion ---------- */
+async function refreshGroup() {
+  try {
+    const d = await api('/groups/' + chatWith.id);
+    chatWith = { kind: 'group', id: d.group.id, name: d.group.name, owner_id: d.group.owner_id, members: d.members };
+    renderChatHeader();
+    if (!$('#groupInfo').hidden) renderGroupInfo();
+  } catch {
+    chatWith = null; $('#chat').hidden = true; $('#groupInfo').hidden = true;
+    toast('Tu n\'es plus dans ce groupe');
+  }
+  loadConvs();
+}
+function renderGroupInfo() {
+  const owner = chatWith.owner_id === me.id;
+  $('#giTitle').textContent = chatWith.name;
+  $('#giRename').hidden = !owner; $('#giAdd').hidden = !owner; $('#giDelete').hidden = !owner;
+  $('#giName').value = chatWith.name;
+  $('#giMembers').innerHTML = chatWith.members.map((m) => `
+    <div class="row static">${avatarHTML(m.username, m)}
+      <div class="grow"><div class="name">${nameHTML(m.username, m)}</div></div>
+      ${m.id === chatWith.owner_id ? '<span class="tag">Propriétaire</span>' : ''}
+      ${owner && m.id !== me.id ? `<button class="mini del" data-rm="${m.id}">Retirer</button>` : ''}</div>`).join('');
+  $$('[data-rm]').forEach((b) => (b.onclick = safe(async () => {
+    if (!confirm('Retirer ce membre du groupe ?')) return;
+    await api('/groups/' + chatWith.id + '/members/' + b.dataset.rm, 'DELETE');
+    refreshGroup();
+  })));
+}
+$('#groupInfoBtn').onclick = () => { renderGroupInfo(); $('#giSearch').value = ''; $('#giResults').innerHTML = ''; $('#groupInfo').hidden = false; };
+$('#giBack').onclick = () => ($('#groupInfo').hidden = true);
+$('#giSave').onclick = safe(async () => {
+  await api('/groups/' + chatWith.id, 'PUT', { name: $('#giName').value });
+  toast('Groupe renommé'); refreshGroup();
+});
+debounceSearch($('#giSearch'), (users) => {
+  if (!users) { $('#giResults').innerHTML = ''; return; }
+  const free = users.filter((u) => !chatWith.members.some((m) => m.id === u.id));
+  $('#giResults').innerHTML = userRows(free, 'Ajouter au groupe');
+  $$('#giResults .row').forEach((r) => (r.onclick = safe(async () => {
+    await api('/groups/' + chatWith.id + '/members', 'POST', { userId: r.dataset.id });
+    $('#giSearch').value = ''; $('#giResults').innerHTML = '';
+    toast('Membre ajouté'); refreshGroup();
+  })));
+});
+$('#giLeave').onclick = safe(async () => {
+  if (!confirm('Quitter ce groupe ?')) return;
+  await api('/groups/' + chatWith.id + '/members/' + me.id, 'DELETE');
+  chatWith = null; $('#groupInfo').hidden = true; $('#chat').hidden = true; loadConvs();
+});
+$('#giDelete').onclick = safe(async () => {
+  if (!confirm('Supprimer définitivement ce groupe pour tous ses membres ?')) return;
+  await api('/groups/' + chatWith.id, 'DELETE');
+  chatWith = null; $('#groupInfo').hidden = true; $('#chat').hidden = true; loadConvs();
+});
+
+/* ---------- Boutique ---------- */
+$$('#shopSeg button').forEach((b) => (b.onclick = () => {
+  shopType = b.dataset.t;
+  $$('#shopSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  renderShop();
+}));
+function previewHTML(item) {
+  if (item.type === 'name') return `<span class="uname" style="${item.css}">${esc(me.username)}</span>`;
+  if (item.type === 'bubble') return `<div class="msg out" style="${item.css}">Salut !</div>`;
+  if (item.type === 'badge') return `<span class="big-emoji">${item.emoji}</span>`;
+  return avatarHTML(me.username, { eq_frame: item.id });
+}
+function renderShop() {
+  const items = shop.catalog.filter((i) => i.type === shopType);
+  $('#shopList').innerHTML = items.map((i) => {
+    const owned = i.price === 0 || shop.owned.has(i.id);
+    const on = shop.equipped[i.type] === i.id;
+    const btn = owned
+      ? `<button class="btn small${on ? ' ghost' : ''}" data-eq="${i.id}" data-on="${on}">${on ? 'Retirer' : 'Équiper'}</button>`
+      : `<button class="btn small" data-buy="${i.id}" ${shop.points < i.price ? 'disabled title="Pas assez de points"' : ''}>Acheter</button>`;
+    return `<div class="row deck shopitem"><div class="prev">${previewHTML(i)}</div>
+      <div class="top"><div class="grow"><div class="name">${esc(i.name)}</div>
+      <div class="sub">${owned ? (on ? 'Équipé' : 'Possédé') : '◆ ' + i.price + ' points'}</div></div>${btn}</div></div>`;
+  }).join('');
+  $$('[data-buy]').forEach((b) => (b.onclick = safe(async () => {
+    const r = await api('/shop/buy', 'POST', { itemId: b.dataset.buy });
+    shop.points = r.points; shop.owned.add(b.dataset.buy);
+    updatePoints(); renderShop(); toast('Objet acheté');
+  })));
+  $$('[data-eq]').forEach((b) => (b.onclick = safe(async () => {
+    const type = CAT[b.dataset.eq].type, off = b.dataset.on === 'true';
+    await api('/shop/equip', 'POST', { type, itemId: off ? null : b.dataset.eq });
+    shop.equipped[type] = off ? null : b.dataset.eq;
+    renderShop(); toast(off ? 'Objet retiré' : 'Objet équipé');
+  })));
+}
+
+/* ---------- Profil ---------- */
+function renderProfile() {
+  $('#meAvatar').textContent = me.username[0].toUpperCase();
+  $('#meAvatar').setAttribute('style', styleOf(shop.equipped.frame));
+  $('#meName').innerHTML = nameHTML(me.username, myLook());
+}
+$('#logout').onclick = logout;
+$('#deleteAcc').onclick = safe(async () => {
+  if (!confirm('Supprimer définitivement ton compte, tes messages, tes séries et tes points ?')) return;
+  await api('/me', 'DELETE'); logout();
+});
+
 /* ---------- Cartes de révision ---------- */
-$$('.seg button').forEach((b) => (b.onclick = () => {
+$$('#tab-cards .seg button').forEach((b) => (b.onclick = () => {
   deckView = b.dataset.view;
-  $$('.seg button').forEach((x) => x.classList.toggle('on', x === b));
+  $$('#tab-cards .seg button').forEach((x) => x.classList.toggle('on', x === b));
   $('#deckSearchWrap').hidden = deckView !== 'public';
   loadDecks();
 }));
@@ -209,7 +400,6 @@ const loadDecks = safe(async () => {
   })));
 });
 
-/* Éditeur */
 function addRow(front = '', back = '') {
   const div = document.createElement('div');
   div.className = 'edrow';
@@ -241,12 +431,11 @@ $('#edSave').onclick = safe(async () => {
   toast(body.published ? 'Série publiée' : 'Série enregistrée');
   $('#editor').hidden = true;
   deckView = 'mine';
-  $$('.seg button').forEach((x) => x.classList.toggle('on', x.dataset.view === 'mine'));
+  $$('#tab-cards .seg button').forEach((x) => x.classList.toggle('on', x.dataset.view === 'mine'));
   $('#deckSearchWrap').hidden = true;
   loadDecks();
 });
 
-/* Mode révision */
 const openStudy = safe(async (id) => {
   const d = await api('/decks/' + id);
   study = { cards: d.cards, i: 0, flipped: false };
@@ -267,13 +456,6 @@ $('#flash').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.pre
 $('#stNext').onclick = () => { study.i = (study.i + 1) % study.cards.length; study.flipped = false; renderCard(); };
 $('#stPrev').onclick = () => { study.i = (study.i - 1 + study.cards.length) % study.cards.length; study.flipped = false; renderCard(); };
 $('#stBack').onclick = () => ($('#study').hidden = true);
-
-/* ---------- Profil ---------- */
-$('#logout').onclick = logout;
-$('#deleteAcc').onclick = safe(async () => {
-  if (!confirm('Supprimer définitivement ton compte, tes messages et tes séries ?')) return;
-  await api('/me', 'DELETE'); logout();
-});
 
 /* ---------- Administration ---------- */
 let adminView = 'reports';
