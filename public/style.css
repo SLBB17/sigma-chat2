@@ -216,3 +216,17 @@ p.pts { margin-bottom: 1rem; }
 @media (max-width: 599px) {
   #tabbar button { font-size: .78rem; padding-inline: .2rem; }
 }
+
+/* ===== Trophées et modération des séries ===== */
+.row.trophy { flex-direction: row; align-items: center; gap: .8rem; border-left: 4px solid var(--gold-soft); cursor: default; }
+.trophy.bronze { border-left-color: #b87333; }
+.trophy.silver { border-left-color: #c0c0c0; }
+.trophy.gold { border-left-color: var(--gold); }
+.trophy:hover { background: none; }
+.ticon { font-size: 2rem; line-height: 1; filter: grayscale(1); opacity: .4; flex: none; }
+.trophy.got .ticon { filter: none; opacity: 1; }
+.trophy:not(.got) .name { color: var(--muted); }
+.bar { height: 6px; background: var(--line); border-radius: 3px; overflow: hidden; margin: .35rem 0; }
+.bar span { display: block; height: 100%; background: var(--gold); }
+.full { grid-column: 1 / -1; }
+#adminList > .btn.full { margin: 0 0 .2rem; }
