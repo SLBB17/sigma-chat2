@@ -5,6 +5,7 @@ const jwt = require('jsonwebtoken');
 const { Server } = require('socket.io');
 const { pool, init } = require('./db');
 const mod = require('./moderation');
+const cos = require('./cosmetics');
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'secret-local-a-changer';
@@ -139,10 +140,12 @@ app.post('/api/login', wrap(async (req, res) => {
 }));
 
 app.get('/api/me', auth, wrap(async (req, res) => {
-  res.json({ id: req.user.id, username: req.user.username, is_admin: req.user.is_admin });
+  const r = await pool.query('SELECT eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE id=$1', [req.user.id]);
+  res.json({ id: req.user.id, username: req.user.username, is_admin: req.user.is_admin, ...r.rows[0] });
 }));
 
 app.delete('/api/me', auth, wrap(async (req, res) => {
+  await releaseGroups(req.user.id);
   await pool.query('DELETE FROM users WHERE id=$1', [req.user.id]); // libère le pseudo
   res.json({ ok: true });
 }));
@@ -152,7 +155,7 @@ app.get('/api/users/search', auth, wrap(async (req, res) => {
   const q = like(req.query.q).toLowerCase();
   if (q.length < 2) return res.json([]);
   const r = await pool.query(
-    'SELECT id, username FROM users WHERE username_lower LIKE $1 AND id<>$2 ORDER BY username_lower LIMIT 10',
+    'SELECT id, username, eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE username_lower LIKE $1 AND id<>$2 ORDER BY username_lower LIMIT 10',
     [q + '%', req.user.id]
   );
   res.json(r.rows);
@@ -168,9 +171,14 @@ app.post('/api/contacts', auth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+const MSG_SELECT = `SELECT m.id, m.sender_id, m.receiver_id, m.body, m.created_at, u.username AS sender_name,
+  u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM messages m JOIN users u ON u.id=m.sender_id`;
+const GMSG_SELECT = `SELECT gm.id, gm.group_id, gm.sender_id, gm.body, gm.created_at, u.username AS sender_name,
+  u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM chat_group_messages gm JOIN users u ON u.id=gm.sender_id`;
+
 app.get('/api/conversations', auth, wrap(async (req, res) => {
-  const r = await pool.query(
-    `SELECT u.id, u.username,
+  const users = await pool.query(
+    `SELECT u.id, u.username, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame,
       (SELECT body FROM messages m WHERE (m.sender_id=$1 AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=$1) ORDER BY m.id DESC LIMIT 1) AS last_body,
       (SELECT created_at FROM messages m WHERE (m.sender_id=$1 AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=$1) ORDER BY m.id DESC LIMIT 1) AS last_at,
       (SELECT COUNT(*) FROM messages m WHERE m.sender_id=u.id AND m.receiver_id=$1 AND NOT m.is_read)::int AS unread
@@ -178,21 +186,32 @@ app.get('/api/conversations', auth, wrap(async (req, res) => {
      WHERE u.id IN (
        SELECT contact_id FROM contacts WHERE user_id=$1
        UNION SELECT sender_id FROM messages WHERE receiver_id=$1
-       UNION SELECT receiver_id FROM messages WHERE sender_id=$1)
-     ORDER BY last_at DESC NULLS LAST, u.username`,
+       UNION SELECT receiver_id FROM messages WHERE sender_id=$1)`,
     [req.user.id]
   );
-  res.json(r.rows);
+  const groups = await pool.query(
+    `SELECT g.id, g.name,
+      (SELECT body FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id ORDER BY gm.id DESC LIMIT 1) AS last_body,
+      COALESCE((SELECT created_at FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id ORDER BY gm.id DESC LIMIT 1), mem.joined_at) AS last_at,
+      (SELECT COUNT(*) FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > GREATEST(mem.last_read_id, mem.from_id) AND gm.sender_id<>$1)::int AS unread,
+      (SELECT COUNT(*) FROM chat_group_members x WHERE x.group_id=g.id)::int AS members
+     FROM chat_groups g JOIN chat_group_members mem ON mem.group_id=g.id AND mem.user_id=$1`,
+    [req.user.id]
+  );
+  const all = [...users.rows.map((u) => ({ kind: 'user', ...u })), ...groups.rows.map((g) => ({ kind: 'group', ...g }))];
+  const t = (x) => (x.last_at ? new Date(x.last_at).getTime() : 0);
+  all.sort((a, b) => t(b) - t(a) || String(a.username || a.name).localeCompare(String(b.username || b.name)));
+  res.json(all);
 }));
 
 app.get('/api/messages/:id', auth, wrap(async (req, res) => {
   const other = parseInt(req.params.id, 10);
-  const u = await pool.query('SELECT id, username FROM users WHERE id=$1', [other]);
+  const u = await pool.query('SELECT id, username, eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE id=$1', [other]);
   if (!u.rows[0]) return res.status(404).json({ error: 'Utilisateur introuvable' });
   const r = await pool.query(
-    `SELECT * FROM (SELECT id, sender_id, receiver_id, body, created_at FROM messages
-      WHERE (sender_id=$1 AND receiver_id=$2) OR (sender_id=$2 AND receiver_id=$1)
-      ORDER BY id DESC LIMIT 100) t ORDER BY id`,
+    `SELECT * FROM (${MSG_SELECT}
+      WHERE (m.sender_id=$1 AND m.receiver_id=$2) OR (m.sender_id=$2 AND m.receiver_id=$1)
+      ORDER BY m.id DESC LIMIT 100) t ORDER BY id`,
     [req.user.id, other]
   );
   await pool.query('UPDATE messages SET is_read=true WHERE sender_id=$1 AND receiver_id=$2 AND NOT is_read', [other, req.user.id]);
@@ -307,6 +326,164 @@ app.delete('/api/decks/:id', auth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+/* ---------- Boutique de cosmétiques ---------- */
+app.get('/api/shop', auth, wrap(async (req, res) => {
+  const u = (await pool.query(
+    `SELECT points, CASE WHEN points_day = CURRENT_DATE THEN points_today ELSE 0 END AS today,
+            eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE id=$1`, [req.user.id])).rows[0];
+  const owned = (await pool.query('SELECT item_id FROM user_cosmetics WHERE user_id=$1', [req.user.id])).rows.map((r) => r.item_id);
+  res.json({
+    points: u.points, today: u.today, cap: cos.DAILY_CAP, owned, catalog: cos.CATALOG,
+    equipped: { name: u.eq_name, bubble: u.eq_bubble, badge: u.eq_badge, frame: u.eq_frame }
+  });
+}));
+
+app.post('/api/shop/buy', auth, wrap(async (req, res) => {
+  const item = cos.byId[(req.body || {}).itemId];
+  if (!item) return res.status(404).json({ error: 'Objet introuvable' });
+  const out = await tx(async (client) => {
+    if (item.price === 0) return { points: (await client.query('SELECT points FROM users WHERE id=$1', [req.user.id])).rows[0].points };
+    const own = await client.query('SELECT 1 FROM user_cosmetics WHERE user_id=$1 AND item_id=$2', [req.user.id, item.id]);
+    if (own.rows[0]) return { error: 'Tu possèdes déjà cet objet' };
+    const r = await client.query('UPDATE users SET points = points - $1 WHERE id=$2 AND points >= $1 RETURNING points', [item.price, req.user.id]);
+    if (!r.rows[0]) return { error: 'Pas assez de points' };
+    await client.query('INSERT INTO user_cosmetics(user_id, item_id) VALUES($1,$2)', [req.user.id, item.id]);
+    return { points: r.rows[0].points };
+  });
+  if (out.error) return res.status(400).json(out);
+  res.json(out);
+}));
+
+app.post('/api/shop/equip', auth, wrap(async (req, res) => {
+  const { type, itemId } = req.body || {};
+  const col = cos.COLUMN[type];
+  if (!col) return res.status(400).json({ error: 'Type inconnu' });
+  if (itemId) {
+    const item = cos.byId[itemId];
+    if (!item || item.type !== type) return res.status(404).json({ error: 'Objet introuvable' });
+    if (item.price > 0) {
+      const own = await pool.query('SELECT 1 FROM user_cosmetics WHERE user_id=$1 AND item_id=$2', [req.user.id, itemId]);
+      if (!own.rows[0]) return res.status(403).json({ error: 'Achète d\'abord cet objet' });
+    }
+  }
+  await pool.query(`UPDATE users SET ${col}=$1 WHERE id=$2`, [itemId || null, req.user.id]); // col vient d'une liste fixe
+  res.json({ ok: true });
+}));
+
+/* ---------- Groupes ---------- */
+const GROUP_MAX = 50;          // membres par groupe
+const GROUPS_OWNED_MAX = 10;   // groupes créés par personne
+const isMember = async (gid, uid) => (await pool.query('SELECT 1 FROM chat_group_members WHERE group_id=$1 AND user_id=$2', [gid, uid])).rows.length > 0;
+async function notifyGroup(gid, extraIds = []) {
+  const m = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1', [gid]);
+  const rooms = [...new Set([...m.rows.map((r) => r.user_id), ...extraIds])].map((id) => 'u:' + id);
+  if (rooms.length) io.to(rooms).emit('refresh', { group_id: gid });
+}
+async function releaseGroups(userId) { // un groupe ne reste jamais sans propriétaire
+  const owned = await pool.query('SELECT id FROM chat_groups WHERE owner_id=$1', [userId]);
+  for (const g of owned.rows) {
+    const next = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1 AND user_id<>$2 ORDER BY joined_at LIMIT 1', [g.id, userId]);
+    if (next.rows[0]) await pool.query('UPDATE chat_groups SET owner_id=$1 WHERE id=$2', [next.rows[0].user_id, g.id]);
+    else await pool.query('DELETE FROM chat_groups WHERE id=$1', [g.id]);
+  }
+}
+const markGroupRead = (gid, uid) => pool.query(
+  `UPDATE chat_group_members SET last_read_id = GREATEST(last_read_id, COALESCE((SELECT MAX(id) FROM chat_group_messages WHERE group_id=$1), 0))
+   WHERE group_id=$1 AND user_id=$2`, [gid, uid]);
+const cleanGroupName = (v) => String(v || '').trim().slice(0, 40);
+
+app.post('/api/groups', auth, wrap(async (req, res) => {
+  if (req.user.muted) return res.status(400).json({ error: 'Tu es en sourdine : tu ne peux pas créer de groupe pour le moment.' });
+  const name = cleanGroupName(req.body.name);
+  if (!name) return res.status(400).json({ error: 'Donne un nom au groupe' });
+  if (!req.user.is_admin && mod.badWords(name)) return res.status(400).json({ error: 'Ce nom de groupe n\'est pas autorisé' });
+  const ids = [...new Set((Array.isArray(req.body.members) ? req.body.members : []).map((n) => parseInt(n, 10)).filter((n) => n && n !== req.user.id))].slice(0, GROUP_MAX - 1);
+  const owned = await pool.query('SELECT COUNT(*)::int AS n FROM chat_groups WHERE owner_id=$1', [req.user.id]);
+  if (owned.rows[0].n >= GROUPS_OWNED_MAX) return res.status(400).json({ error: 'Tu as atteint la limite de ' + GROUPS_OWNED_MAX + ' groupes créés.' });
+  const id = await tx(async (client) => {
+    const g = await client.query('INSERT INTO chat_groups(name, owner_id) VALUES($1,$2) RETURNING id', [name, req.user.id]);
+    const gid = g.rows[0].id;
+    await client.query('INSERT INTO chat_group_members(group_id, user_id) VALUES($1,$2)', [gid, req.user.id]);
+    if (ids.length) await client.query(
+      'INSERT INTO chat_group_members(group_id, user_id) SELECT $1, id FROM users WHERE id = ANY($2::int[]) AND NOT banned ON CONFLICT DO NOTHING', [gid, ids]);
+    return gid;
+  });
+  await notifyGroup(id);
+  res.json({ id });
+}));
+
+app.get('/api/groups/:id', auth, wrap(async (req, res) => {
+  const gid = parseInt(req.params.id, 10);
+  const me = await pool.query('SELECT from_id FROM chat_group_members WHERE group_id=$1 AND user_id=$2', [gid, req.user.id]);
+  if (!me.rows[0]) return res.status(404).json({ error: 'Groupe introuvable' });
+  const g = (await pool.query('SELECT id, name, owner_id FROM chat_groups WHERE id=$1', [gid])).rows[0];
+  const members = await pool.query(
+    `SELECT u.id, u.username, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM chat_group_members m
+     JOIN users u ON u.id=m.user_id WHERE m.group_id=$1 ORDER BY m.joined_at`, [gid]);
+  const msgs = await pool.query(
+    `SELECT * FROM (${GMSG_SELECT} WHERE gm.group_id=$1 AND gm.id > $2 ORDER BY gm.id DESC LIMIT 100) t ORDER BY id`,
+    [gid, me.rows[0].from_id]);
+  await markGroupRead(gid, req.user.id);
+  res.json({ group: g, members: members.rows, messages: msgs.rows });
+}));
+
+app.post('/api/groups/:id/read', auth, wrap(async (req, res) => {
+  await markGroupRead(parseInt(req.params.id, 10), req.user.id);
+  res.json({ ok: true });
+}));
+
+app.put('/api/groups/:id', auth, wrap(async (req, res) => {
+  const gid = parseInt(req.params.id, 10);
+  const name = cleanGroupName(req.body.name);
+  if (!name) return res.status(400).json({ error: 'Donne un nom au groupe' });
+  if (!req.user.is_admin && mod.badWords(name)) return res.status(400).json({ error: 'Ce nom de groupe n\'est pas autorisé' });
+  const r = await pool.query('UPDATE chat_groups SET name=$1 WHERE id=$2 AND owner_id=$3 RETURNING id', [name, gid, req.user.id]);
+  if (!r.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut renommer le groupe' });
+  await notifyGroup(gid);
+  res.json({ ok: true });
+}));
+
+app.post('/api/groups/:id/members', auth, wrap(async (req, res) => {
+  const gid = parseInt(req.params.id, 10);
+  const uid = parseInt(req.body.userId, 10);
+  const g = await pool.query('SELECT 1 FROM chat_groups WHERE id=$1 AND owner_id=$2', [gid, req.user.id]);
+  if (!g.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut ajouter des membres' });
+  const n = await pool.query('SELECT COUNT(*)::int AS n FROM chat_group_members WHERE group_id=$1', [gid]);
+  if (n.rows[0].n >= GROUP_MAX) return res.status(400).json({ error: 'Groupe plein (' + GROUP_MAX + ' membres maximum)' });
+  const r = await pool.query(
+    `INSERT INTO chat_group_members(group_id, user_id, from_id, last_read_id)
+     SELECT $1, u.id, COALESCE((SELECT MAX(id) FROM chat_group_messages WHERE group_id=$1), 0), COALESCE((SELECT MAX(id) FROM chat_group_messages WHERE group_id=$1), 0)
+     FROM users u WHERE u.id=$2 AND NOT u.banned ON CONFLICT DO NOTHING RETURNING user_id`, [gid, uid]);
+  if (!r.rows[0]) return res.status(400).json({ error: 'Impossible d\'ajouter ce membre' });
+  await notifyGroup(gid);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/groups/:id/members/:userId', auth, wrap(async (req, res) => { // retirer quelqu'un (propriétaire) ou quitter (soi-même)
+  const gid = parseInt(req.params.id, 10);
+  const uid = parseInt(req.params.userId, 10);
+  if (uid !== req.user.id) {
+    const g = await pool.query('SELECT 1 FROM chat_groups WHERE id=$1 AND owner_id=$2', [gid, req.user.id]);
+    if (!g.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut retirer un membre' });
+  }
+  const del = await pool.query('DELETE FROM chat_group_members WHERE group_id=$1 AND user_id=$2 RETURNING user_id', [gid, uid]);
+  if (!del.rows[0]) return res.status(404).json({ error: 'Membre introuvable' });
+  const left = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1 ORDER BY joined_at LIMIT 1', [gid]);
+  if (!left.rows[0]) await pool.query('DELETE FROM chat_groups WHERE id=$1', [gid]);
+  else await pool.query('UPDATE chat_groups SET owner_id=$2 WHERE id=$1 AND (owner_id IS NULL OR owner_id=$3)', [gid, left.rows[0].user_id, uid]);
+  await notifyGroup(gid, [uid]);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/groups/:id', auth, wrap(async (req, res) => {
+  const gid = parseInt(req.params.id, 10);
+  const m = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1', [gid]);
+  const r = await pool.query('DELETE FROM chat_groups WHERE id=$1 AND owner_id=$2 RETURNING id', [gid, req.user.id]);
+  if (!r.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut supprimer le groupe' });
+  io.to(m.rows.map((x) => 'u:' + x.user_id)).emit('refresh', { group_id: gid });
+  res.json({ ok: true });
+}));
+
 /* ---------- Signalements ---------- */
 app.post('/api/reports', auth, wrap(async (req, res) => {
   const { type } = req.body || {};
@@ -315,6 +492,13 @@ app.post('/api/reports', auth, wrap(async (req, res) => {
   let targetUser, snippet;
   if (type === 'message') {
     const m = await pool.query('SELECT sender_id, body FROM messages WHERE id=$1 AND receiver_id=$2', [tid, req.user.id]);
+    if (!m.rows[0]) return res.status(404).json({ error: 'Message introuvable' });
+    targetUser = m.rows[0].sender_id; snippet = m.rows[0].body.slice(0, 300);
+  } else if (type === 'gmessage') {
+    const m = await pool.query(
+      `SELECT gm.sender_id, gm.body FROM chat_group_messages gm
+       JOIN chat_group_members mem ON mem.group_id=gm.group_id AND mem.user_id=$2
+       WHERE gm.id=$1 AND gm.sender_id<>$2`, [tid, req.user.id]);
     if (!m.rows[0]) return res.status(404).json({ error: 'Message introuvable' });
     targetUser = m.rows[0].sender_id; snippet = m.rows[0].body.slice(0, 300);
   } else if (type === 'deck') {
@@ -371,7 +555,10 @@ app.post('/api/admin/users/:id/mute', ...admin, wrap(async (req, res) => {
 }));
 
 app.delete('/api/admin/users/:id', ...admin, wrap(async (req, res) => {
-  const r = await pool.query('DELETE FROM users WHERE id=$1 AND NOT is_admin RETURNING id', [parseInt(req.params.id, 10)]); // libère le pseudo
+  const uid = parseInt(req.params.id, 10);
+  const target = await pool.query('SELECT 1 FROM users WHERE id=$1 AND NOT is_admin', [uid]);
+  if (target.rows[0]) await releaseGroups(uid);
+  const r = await pool.query('DELETE FROM users WHERE id=$1 AND NOT is_admin RETURNING id', [uid]); // libère le pseudo
   if (!r.rows[0]) return res.status(400).json({ error: 'Action impossible' });
   res.json({ ok: true });
 }));
@@ -417,38 +604,75 @@ io.use(async (socket, next) => {
     next();
   } catch { next(new Error('auth')); }
 });
+
+/* Contrôle commun (messages privés et de groupe) : bannissement, sourdine, modération automatique. */
+async function gate(socket, body) {
+  const me = (await pool.query('SELECT banned, muted_until, is_admin FROM users WHERE id=$1', [socket.user.id])).rows[0];
+  if (!me || me.banned) { socket.emit('blocked', { reason: 'Ce compte a été banni.' }); socket.disconnect(); return false; }
+  if (me.is_admin) return true;
+  if (me.muted_until && new Date(me.muted_until) > new Date()) {
+    const min = Math.ceil((new Date(me.muted_until) - new Date()) / 60000);
+    socket.emit('blocked', { reason: 'Tu es en sourdine encore ' + min + ' min.' });
+    return false;
+  }
+  const c = mod.checkMessage(socket.user.id, body);
+  if (c.ok) return true;
+  let reason = c.reason;
+  if (c.strike) {
+    const st = await strike(socket.user.id, c.kind, body);
+    if (st === 'banned') reason += ' Ton compte a été banni.';
+    else if (st === 'muted') reason += ' Tu es mis en sourdine.';
+  }
+  socket.emit('blocked', { reason });
+  return false;
+}
+
+/* 1 point par message accepté (3 caractères minimum), plafonné par jour. */
+async function award(socket, body) {
+  if (body.length < cos.MIN_LEN) return;
+  const r = await pool.query(
+    `UPDATE users SET
+       points = points + (CASE WHEN points_day IS DISTINCT FROM CURRENT_DATE OR points_today < $2 THEN 1 ELSE 0 END),
+       points_today = CASE WHEN points_day IS DISTINCT FROM CURRENT_DATE THEN 1 WHEN points_today < $2 THEN points_today + 1 ELSE points_today END,
+       points_day = CURRENT_DATE
+     WHERE id=$1 RETURNING points, points_today AS today`, [socket.user.id, cos.DAILY_CAP]);
+  if (r.rows[0]) socket.emit('points', { ...r.rows[0], cap: cos.DAILY_CAP });
+}
+
 io.on('connection', (socket) => {
   socket.join('u:' + socket.user.id);
+
   socket.on('message', async ({ to, body } = {}) => {
     try {
       body = String(body || '').trim().slice(0, 2000);
       to = parseInt(to, 10);
       if (!body || !to || to === socket.user.id) return;
-
-      const me = (await pool.query('SELECT banned, muted_until, is_admin FROM users WHERE id=$1', [socket.user.id])).rows[0];
-      if (!me || me.banned) { socket.emit('blocked', { reason: 'Ce compte a été banni.' }); return socket.disconnect(); }
-      if (!me.is_admin) {
-        if (me.muted_until && new Date(me.muted_until) > new Date()) {
-          const min = Math.ceil((new Date(me.muted_until) - new Date()) / 60000);
-          return socket.emit('blocked', { reason: 'Tu es en sourdine encore ' + min + ' min.' });
-        }
-        const c = mod.checkMessage(socket.user.id, body);
-        if (!c.ok) {
-          let reason = c.reason;
-          if (c.strike) {
-            const s = await strike(socket.user.id, c.kind, body);
-            if (s === 'banned') reason += ' Ton compte a été banni.';
-            else if (s === 'muted') reason += ' Tu es mis en sourdine.';
-          }
-          return socket.emit('blocked', { reason });
-        }
-      }
-
-      const r = await pool.query(
-        `INSERT INTO messages(sender_id, receiver_id, body) SELECT $1, id, $3 FROM users WHERE id=$2
-         RETURNING id, sender_id, receiver_id, body, created_at`,
+      if (!(await gate(socket, body))) return;
+      const ins = await pool.query(
+        'INSERT INTO messages(sender_id, receiver_id, body) SELECT $1, id, $3 FROM users WHERE id=$2 RETURNING id',
         [socket.user.id, to, body]);
-      if (r.rows[0]) io.to('u:' + to).to('u:' + socket.user.id).emit('message', r.rows[0]);
+      if (!ins.rows[0]) return;
+      const msg = (await pool.query(MSG_SELECT + ' WHERE m.id=$1', [ins.rows[0].id])).rows[0];
+      io.to('u:' + to).to('u:' + socket.user.id).emit('message', msg);
+      await award(socket, body);
+    } catch (e) { console.error(e); }
+  });
+
+  socket.on('group_message', async ({ group_id, body } = {}) => {
+    try {
+      body = String(body || '').trim().slice(0, 2000);
+      const gid = parseInt(group_id, 10);
+      if (!body || !gid) return;
+      if (!(await gate(socket, body))) return;
+      const ins = await pool.query(
+        `INSERT INTO chat_group_messages(group_id, sender_id, body)
+         SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM chat_group_members WHERE group_id=$1 AND user_id=$2) RETURNING id`,
+        [gid, socket.user.id, body]);
+      if (!ins.rows[0]) return;
+      const msg = (await pool.query(GMSG_SELECT + ' WHERE gm.id=$1', [ins.rows[0].id])).rows[0];
+      const members = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1', [gid]);
+      io.to(members.rows.map((m) => 'u:' + m.user_id)).emit('group_message', msg);
+      await award(socket, body);
     } catch (e) { console.error(e); }
   });
 });
