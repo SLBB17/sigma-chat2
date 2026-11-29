@@ -110,6 +110,16 @@ async function init() {
     );
     CREATE INDEX IF NOT EXISTS chat_group_messages_group ON chat_group_messages (group_id, id);
 
+    -- Annonces affichées en haut de l'appli
+    CREATE TABLE IF NOT EXISTS announcements (
+      id SERIAL PRIMARY KEY,
+      body TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'info',
+      created_by INT REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ
+    );
+
     -- Trophées
     ALTER TABLE users ADD COLUMN IF NOT EXISTS msg_count INT NOT NULL DEFAULT 0;
     ALTER TABLE users ADD COLUMN IF NOT EXISTS points_total INT NOT NULL DEFAULT 0;
