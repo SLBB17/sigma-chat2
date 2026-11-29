@@ -19,3 +19,6 @@ services:
         sync: false
       - key: BANNED_WORDS
         sync: false
+      - key: POINTS_DAILY_CAP
+        value: "200"
+      
