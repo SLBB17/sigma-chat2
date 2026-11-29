@@ -14,6 +14,8 @@
 </head>
 <body>
 
+<div id="banners"></div>
+
 <main id="auth" hidden>
   <div class="auth-box">
     <h1>Sigma Chat</h1>
@@ -71,6 +73,7 @@
       <div class="avatar big" id="meAvatar"></div>
       <p id="meName" class="me-name"></p>
       <p class="pts">◆ <b class="ptsval">0</b> points</p>
+      <label class="check"><input type="checkbox" id="soundOn"> Recevoir les sons trolls</label>
     </div>
     <h3 class="sect pad">Trophées <span id="trophyCount" class="muted"></span></h3>
     <div id="trophyList" class="list grid"></div>
@@ -86,6 +89,7 @@
     <p id="adminStats" class="pad muted small-text"></p>
     <div class="seg" id="adminSeg">
       <button data-v="reports" class="on">Signalements</button>
+      <button data-v="news">Annonces</button>
       <button data-v="decks">Séries</button>
       <button data-v="users">Utilisateurs</button>
       <button data-v="log">Journal</button>
@@ -112,7 +116,9 @@
     <button id="groupInfoBtn" class="btn ghost small" hidden>Infos</button>
   </header>
   <div id="msgs"></div>
+  <div id="soundPanel" class="sound-grid" hidden></div>
   <form id="sendForm">
+    <button type="button" id="soundBtn" class="btn ghost" aria-label="Sons trolls" title="Sons trolls">🔊</button>
     <input id="msgInput" placeholder="Écris un message" autocomplete="off" maxlength="2000">
     <button class="btn">Envoyer</button>
   </form>
@@ -188,6 +194,7 @@
 
 <div id="toast"></div>
 <script src="/socket.io/socket.io.js"></script>
+<script src="/sounds.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>
