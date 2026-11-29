@@ -29,6 +29,36 @@ async function api(path, method = 'GET', body) {
 }
 const safe = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 
+/* ---------- Annonces (bandeau en haut) ---------- */
+const BANNER_ICON = { info: '📢', important: '⚠️', fete: '🎉' };
+const dismissedAnn = () => { try { return JSON.parse(localStorage.getItem('dismissed') || '[]'); } catch { return []; } };
+function sizeBanners() { document.documentElement.style.setProperty('--banner-h', $('#banners').offsetHeight + 'px'); }
+window.addEventListener('resize', sizeBanners);
+async function loadBanners() {
+  const box = $('#banners');
+  try {
+    const hide = dismissedAnn();
+    const list = (await api('/announcements')).filter((a) => !hide.includes(a.id));
+    box.innerHTML = list.map((a) => `<div class="banner ${esc(a.kind)}" data-id="${a.id}">
+      <span class="bi">${BANNER_ICON[a.kind] || '📢'}</span><span class="bt">${esc(a.body)}</span>
+      <button class="bx" aria-label="Fermer l'annonce">×</button></div>`).join('');
+    $$('.bx', box).forEach((b) => (b.onclick = () => {
+      localStorage.setItem('dismissed', JSON.stringify([...dismissedAnn(), Number(b.parentElement.dataset.id)].slice(-50)));
+      loadBanners();
+    }));
+  } catch { box.innerHTML = ''; }
+  sizeBanners();
+}
+
+/* ---------- Sons trolls ---------- */
+const soundsEnabled = () => localStorage.getItem('soundOn') !== 'off';
+document.addEventListener('pointerdown', () => Sounds.unlock(), { once: true }); // le navigateur exige un geste avant de jouer un son
+function sysLine(text) {
+  const div = document.createElement('div');
+  div.className = 'sys'; div.textContent = text;
+  $('#msgs').append(div); $('#msgs').scrollTop = 1e9;
+}
+
 /* ---------- Cosmétiques (affichage) ---------- */
 const styleOf = (id) => (id && CAT[id] && CAT[id].css) || '';
 const myLook = () => ({ eq_name: shop.equipped.name, eq_bubble: shop.equipped.bubble, eq_badge: shop.equipped.badge, eq_frame: shop.equipped.frame });
@@ -73,6 +103,7 @@ function logout() {
   token = null; me = null; chatWith = null; localStorage.removeItem('token');
   if (socket) socket.disconnect();
   $('#adminTabBtn').hidden = true;
+  $('#banners').innerHTML = ''; sizeBanners();
   $('#app').hidden = true;
   $$('.overlay').forEach((o) => (o.hidden = true));
   $('#auth').hidden = false;
@@ -95,7 +126,7 @@ async function start() {
   await loadShop();
   $('#auth').hidden = true; $('#app').hidden = false;
   $('#adminTabBtn').hidden = !me.is_admin;
-  connect(); showTab('chats');
+  connect(); showTab('chats'); loadBanners();
 }
 
 /* ---------- Onglets ---------- */
@@ -132,6 +163,21 @@ function connect() {
     if (!$('#tab-chats').hidden) loadConvs();
   });
   socket.on('blocked', (b) => toast(b.reason));
+  socket.on('announce', () => { loadBanners(); toast('📢 Nouvelle annonce'); });
+  socket.on('announce_removed', () => loadBanners());
+  socket.on('sound', (e) => {
+    const info = Sounds.list.find((s) => s.id === e.sound);
+    if (!info) return;
+    const mine = e.from_id === me.id;
+    if (soundsEnabled()) Sounds.play(e.sound);
+    const here = chatWith && (e.group_id
+      ? chatWith.kind === 'group' && chatWith.id === e.group_id
+      : chatWith.kind === 'user' && chatWith.id === (mine ? e.to_id : e.from_id));
+    const label = info.icon + ' ' + info.label;
+    if (e.broadcast) toast('📢 ' + e.from_name + ' diffuse : ' + label);
+    else if (here) sysLine((mine ? 'Tu as' : e.from_name + ' a') + ' envoyé un son : ' + label);
+    else if (!mine) toast(info.icon + ' ' + e.from_name + ' t\'a envoyé : ' + info.label);
+  });
   socket.on('trophy', (e) => {
     shop.points = e.points; updatePoints();
     toast('🏆 Trophée débloqué : ' + e.trophies.map((t) => t.name).join(', ') + (e.bonus ? ' (+' + e.bonus + ' points)' : ''));
@@ -225,6 +271,13 @@ function addMsg(m) {
   $('#msgs').append(div);
   $('#msgs').scrollTop = 1e9;
 }
+$('#soundPanel').innerHTML = Sounds.list.map((s) => `<button type="button" class="snd" data-s="${s.id}">${s.icon} ${esc(s.label)}</button>`).join('');
+$('#soundBtn').onclick = () => ($('#soundPanel').hidden = !$('#soundPanel').hidden);
+$$('#soundPanel .snd').forEach((b) => (b.onclick = () => {
+  if (!chatWith) return;
+  socket.emit('sound', chatWith.kind === 'group' ? { group_id: chatWith.id, sound: b.dataset.s } : { to: chatWith.id, sound: b.dataset.s });
+  $('#soundPanel').hidden = true;
+}));
 $('#chatBack').onclick = () => { chatWith = null; $('#chat').hidden = true; $('#groupInfo').hidden = true; loadConvs(); };
 $('#sendForm').onsubmit = (e) => {
   e.preventDefault();
@@ -371,6 +424,8 @@ const loadTrophies = safe(async () => {
         <div class="sub">${t.earned_at ? 'Débloqué' : t.progress + ' / ' + t.goal} · +${t.reward} points</div></div></div>`;
   }).join('');
 });
+$('#soundOn').checked = soundsEnabled();
+$('#soundOn').onchange = () => localStorage.setItem('soundOn', $('#soundOn').checked ? 'on' : 'off');
 $('#logout').onclick = logout;
 $('#deleteAcc').onclick = safe(async () => {
   if (!confirm('Supprimer définitivement ton compte, tes messages, tes séries et tes points ?')) return;
@@ -515,6 +570,32 @@ const loadAdmin = safe(async () => {
           <button class="del" data-a="ban" data-id="${r.id}" data-confirm="Bannir l'auteur ?">Bannir l'auteur</button>
         </div></div>`).join('') : '<p class="empty">Aucun signalement ouvert.</p>';
     $$('[data-a]', box).forEach((b) => adminAct(b, (d) => api('/admin/reports/' + d.id + '/resolve', 'POST', { action: d.a })));
+  } else if (adminView === 'news') {
+    const list = await api('/admin/announcements');
+    box.innerHTML = `
+      <div class="row deck full"><div class="grow"><div class="name">Nouvelle annonce</div>
+        <textarea id="annText" maxlength="500" placeholder="Ton annonce, affichée en haut pour tout le monde"></textarea>
+        <div class="inline">
+          <select id="annKind"><option value="info">Info</option><option value="important">Important</option><option value="fete">Fête</option></select>
+          <select id="annHours"><option value="1">1 heure</option><option value="24" selected>24 heures</option><option value="168">7 jours</option><option value="0">Illimitée</option></select>
+          <button class="btn small" id="annPub">Publier</button></div></div></div>
+      <div class="row deck full"><div class="grow"><div class="name">Sons trolls : diffuser à toutes les personnes connectées</div>
+        <div class="sound-grid">${Sounds.list.map((s) => `<button type="button" class="snd" data-bs="${s.id}">${s.icon} ${esc(s.label)}</button>`).join('')}</div></div></div>`
+      + (list.length ? list.map((a) => `
+      <div class="row deck full"><div class="grow"><div class="name">${BANNER_ICON[a.kind] || '📢'} ${esc(a.body)}</div>
+        <div class="sub">${a.expires_at ? 'jusqu\'au ' + new Date(a.expires_at).toLocaleString('fr-FR') : 'sans limite de durée'}</div></div>
+        <div class="acts"><button class="del" data-an="${a.id}">Supprimer</button></div></div>`).join('')
+      : '<p class="empty">Aucune annonce en cours.</p>');
+    $('#annPub').onclick = safe(async () => {
+      await api('/admin/announcements', 'POST', { body: $('#annText').value, kind: $('#annKind').value, hours: Number($('#annHours').value) });
+      toast('Annonce publiée'); loadAdmin();
+    });
+    $$('[data-an]', box).forEach((b) => (b.onclick = safe(async () => {
+      await api('/admin/announcements/' + b.dataset.an, 'DELETE'); toast('Annonce supprimée'); loadAdmin();
+    })));
+    $$('[data-bs]', box).forEach((b) => (b.onclick = safe(async () => {
+      await api('/admin/sound', 'POST', { sound: b.dataset.bs });
+    })));
   } else if (adminView === 'decks') {
     const list = await api('/admin/decks?q=' + encodeURIComponent($('#adminSearch').value.trim()));
     box.innerHTML = '<button class="btn ghost full" id="scanBtn">Analyser toutes les séries publiées</button>' + (list.length ? list.map((d) => `
