@@ -6,6 +6,7 @@ const { Server } = require('socket.io');
 const { pool, init } = require('./db');
 const mod = require('./moderation');
 const cos = require('./cosmetics');
+const trophies = require('./trophies');
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'secret-local-a-changer';
@@ -57,11 +58,22 @@ async function strike(userId, kind, detail) {
   }
   return 'warned';
 }
-function deckIssue(user, d) {
+/* Modération des séries publiées : langage interdit, trop de liens, publications trop rapides.
+   Une tentative de publier du contenu interdit donne un avertissement (comme pour les messages). */
+const deckText = (d) => [d.title, d.description, ...d.cards.map((c) => c.front + ' ' + c.back)].join(' ');
+async function deckIssue(user, d) {
   if (!d.published || user.is_admin) return null;
   if (user.muted) return 'Tu es en sourdine : tu ne peux pas publier pour le moment.';
-  const text = [d.title, d.description, ...d.cards.map((c) => c.front + ' ' + c.back)].join(' ');
-  if (mod.badWords(text)) return 'Cette série contient un langage interdit : elle ne peut pas être publiée.';
+  const text = deckText(d);
+  const bad = mod.badWords(text);
+  if (bad || mod.countLinks(text) > 3) {
+    const st = await strike(user.id, bad ? 'serie_langage' : 'serie_liens', text.slice(0, 150));
+    let msg = bad ? 'Cette série contient un langage interdit : elle ne peut pas être publiée.' : 'Cette série contient trop de liens : elle ne peut pas être publiée.';
+    if (st === 'banned') msg += ' Ton compte a été banni.';
+    else if (st === 'muted') msg += ' Tu es mis en sourdine.';
+    return msg;
+  }
+  if (!mod.allowPublish(user.id)) return 'Tu publies trop vite, réessaie dans quelques minutes.';
   return null;
 }
 
@@ -168,6 +180,7 @@ app.post('/api/contacts', auth, wrap(async (req, res) => {
     'INSERT INTO contacts(user_id, contact_id) SELECT $1, id FROM users WHERE id=$2 ON CONFLICT DO NOTHING',
     [req.user.id, id]
   );
+  checkSoon(req.user.id);
   res.json({ ok: true });
 }));
 
@@ -274,7 +287,7 @@ app.post('/api/decks', auth, wrap(async (req, res) => {
   const d = cleanDeck(req.body || {});
   if (!d.title) return res.status(400).json({ error: 'Donne un titre à la série' });
   if (!d.cards.length) return res.status(400).json({ error: 'Ajoute au moins une carte complète' });
-  const issue = deckIssue(req.user, d);
+  const issue = await deckIssue(req.user, d);
   if (issue) return res.status(400).json({ error: issue });
   const id = await tx(async (client) => {
     const r = await client.query(
@@ -283,6 +296,7 @@ app.post('/api/decks', auth, wrap(async (req, res) => {
     await saveCards(client, r.rows[0].id, d.cards);
     return r.rows[0].id;
   });
+  checkSoon(req.user.id);
   res.json({ id });
 }));
 
@@ -291,7 +305,7 @@ app.put('/api/decks/:id', auth, wrap(async (req, res) => {
   const d = cleanDeck(req.body || {});
   if (!d.title) return res.status(400).json({ error: 'Donne un titre à la série' });
   if (!d.cards.length) return res.status(400).json({ error: 'Ajoute au moins une carte complète' });
-  const issue = deckIssue(req.user, d);
+  const issue = await deckIssue(req.user, d);
   if (issue) return res.status(400).json({ error: issue });
   const ok = await tx(async (client) => {
     const r = await client.query(
@@ -302,6 +316,7 @@ app.put('/api/decks/:id', auth, wrap(async (req, res) => {
     return true;
   });
   if (!ok) return res.status(404).json({ error: 'Série introuvable' });
+  checkSoon(req.user.id);
   res.json({ ok: true });
 }));
 
@@ -311,18 +326,72 @@ app.post('/api/decks/:id/publish', auth, wrap(async (req, res) => {
       `SELECT d.title, d.description, COALESCE((SELECT string_agg(front || ' ' || back, ' ') FROM cards WHERE deck_id=d.id), '') AS txt
        FROM decks d WHERE d.id=$1 AND d.owner_id=$2`, [parseInt(req.params.id, 10), req.user.id]);
     if (t.rows[0]) {
-      const issue = deckIssue(req.user, { published: true, title: t.rows[0].title, description: t.rows[0].description, cards: [{ front: t.rows[0].txt, back: '' }] });
+      const issue = await deckIssue(req.user, { published: true, title: t.rows[0].title, description: t.rows[0].description, cards: [{ front: t.rows[0].txt, back: '' }] });
       if (issue) return res.status(400).json({ error: issue });
     }
   }
   const r = await pool.query('UPDATE decks SET published=$1, updated_at=now() WHERE id=$2 AND owner_id=$3 RETURNING id',
     [!!req.body.published, parseInt(req.params.id, 10), req.user.id]);
   if (!r.rows[0]) return res.status(404).json({ error: 'Série introuvable' });
+  checkSoon(req.user.id);
   res.json({ ok: true });
 }));
 
 app.delete('/api/decks/:id', auth, wrap(async (req, res) => {
   await pool.query('DELETE FROM decks WHERE id=$1 AND owner_id=$2', [parseInt(req.params.id, 10), req.user.id]);
+  res.json({ ok: true });
+}));
+
+/* ---------- Trophées ---------- */
+async function getStats(userId) {
+  const r = await pool.query(
+    `SELECT u.msg_count, u.points_total,
+      (SELECT COUNT(*) FROM decks d WHERE d.owner_id=u.id)::int AS decks,
+      (SELECT COUNT(*) FROM decks d WHERE d.owner_id=u.id AND d.published AND NOT d.hidden)::int AS published,
+      (SELECT COUNT(*) FROM cards c JOIN decks d ON d.id=c.deck_id WHERE d.owner_id=u.id)::int AS cards,
+      (SELECT COUNT(*) FROM chat_groups g WHERE g.owner_id=u.id)::int AS groups,
+      (SELECT COUNT(*) FROM contacts c WHERE c.user_id=u.id)::int AS contacts,
+      (SELECT COUNT(*) FROM user_cosmetics x WHERE x.user_id=u.id)::int AS owned,
+      (SELECT COUNT(*) FROM study_log sl WHERE sl.user_id=u.id)::int AS studied,
+      GREATEST(0, (CURRENT_DATE - u.created_at::date))::int AS days,
+      ((u.eq_name IS NOT NULL) OR (u.eq_bubble IS NOT NULL) OR (u.eq_badge IS NOT NULL) OR (u.eq_frame IS NOT NULL)) AS equipped
+     FROM users u WHERE u.id=$1`, [userId]);
+  return r.rows[0];
+}
+
+/* Débloque les trophées atteints, ajoute les points bonus et prévient le joueur en direct. */
+async function checkTrophies(userId) {
+  const stats = await getStats(userId);
+  if (!stats) return;
+  const have = new Set((await pool.query('SELECT trophy_id FROM user_trophies WHERE user_id=$1', [userId])).rows.map((r) => r.trophy_id));
+  const won = [];
+  for (const t of trophies.TROPHIES) {
+    if (have.has(t.id) || (Number(stats[t.metric]) || 0) < t.goal) continue;
+    const r = await pool.query('INSERT INTO user_trophies(user_id, trophy_id) VALUES($1,$2) ON CONFLICT DO NOTHING RETURNING trophy_id', [userId, t.id]);
+    if (r.rows[0]) won.push(t);
+  }
+  if (!won.length) return;
+  const bonus = won.reduce((n, t) => n + t.reward, 0);
+  const pts = (await pool.query('UPDATE users SET points = points + $1 WHERE id=$2 RETURNING points', [bonus, userId])).rows[0].points;
+  io.to('u:' + userId).emit('trophy', { trophies: won.map((t) => ({ id: t.id, name: t.name, icon: t.icon, reward: t.reward })), bonus, points: pts });
+}
+const checkSoon = (userId) => checkTrophies(userId).catch((e) => console.error(e));
+
+app.get('/api/trophies', auth, wrap(async (req, res) => {
+  const stats = await getStats(req.user.id);
+  const earned = new Map((await pool.query('SELECT trophy_id, earned_at FROM user_trophies WHERE user_id=$1', [req.user.id])).rows.map((r) => [r.trophy_id, r.earned_at]));
+  res.json(trophies.TROPHIES.map((t) => ({
+    id: t.id, name: t.name, desc: t.desc, icon: t.icon, tier: t.tier, reward: t.reward, goal: t.goal,
+    progress: Math.min(Number(stats[t.metric]) || 0, t.goal), earned_at: earned.get(t.id) || null
+  })));
+}));
+
+app.post('/api/study', auth, wrap(async (req, res) => { // appelé quand on arrive à la dernière carte d'une série
+  const id = parseInt((req.body || {}).deckId, 10);
+  const d = (await pool.query('SELECT owner_id, published, hidden FROM decks WHERE id=$1', [id])).rows[0];
+  if (!d || (d.owner_id !== req.user.id && (!d.published || d.hidden))) return res.status(404).json({ error: 'Série introuvable' });
+  await pool.query('INSERT INTO study_log(user_id, deck_id, day) VALUES($1,$2,CURRENT_DATE) ON CONFLICT DO NOTHING', [req.user.id, id]);
+  checkSoon(req.user.id);
   res.json({ ok: true });
 }));
 
@@ -333,7 +402,7 @@ app.get('/api/shop', auth, wrap(async (req, res) => {
             eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE id=$1`, [req.user.id])).rows[0];
   const owned = (await pool.query('SELECT item_id FROM user_cosmetics WHERE user_id=$1', [req.user.id])).rows.map((r) => r.item_id);
   res.json({
-    points: u.points, today: u.today, cap: cos.DAILY_CAP, owned, catalog: cos.CATALOG,
+    points: u.points, today: u.today, cap: cos.DAILY_CAP, owned, catalog: cos.CATALOG, unlimited: !!req.user.is_admin,
     equipped: { name: u.eq_name, bubble: u.eq_bubble, badge: u.eq_badge, frame: u.eq_frame }
   });
 }));
@@ -342,6 +411,10 @@ app.post('/api/shop/buy', auth, wrap(async (req, res) => {
   const item = cos.byId[(req.body || {}).itemId];
   if (!item) return res.status(404).json({ error: 'Objet introuvable' });
   const out = await tx(async (client) => {
+    if (req.user.is_admin) { // points illimités pour l'administrateur : rien n'est débité
+      await client.query('INSERT INTO user_cosmetics(user_id, item_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [req.user.id, item.id]);
+      return { points: (await client.query('SELECT points FROM users WHERE id=$1', [req.user.id])).rows[0].points };
+    }
     if (item.price === 0) return { points: (await client.query('SELECT points FROM users WHERE id=$1', [req.user.id])).rows[0].points };
     const own = await client.query('SELECT 1 FROM user_cosmetics WHERE user_id=$1 AND item_id=$2', [req.user.id, item.id]);
     if (own.rows[0]) return { error: 'Tu possèdes déjà cet objet' };
@@ -351,6 +424,7 @@ app.post('/api/shop/buy', auth, wrap(async (req, res) => {
     return { points: r.rows[0].points };
   });
   if (out.error) return res.status(400).json(out);
+  checkSoon(req.user.id);
   res.json(out);
 }));
 
@@ -367,6 +441,7 @@ app.post('/api/shop/equip', auth, wrap(async (req, res) => {
     }
   }
   await pool.query(`UPDATE users SET ${col}=$1 WHERE id=$2`, [itemId || null, req.user.id]); // col vient d'une liste fixe
+  checkSoon(req.user.id);
   res.json({ ok: true });
 }));
 
@@ -409,6 +484,7 @@ app.post('/api/groups', auth, wrap(async (req, res) => {
     return gid;
   });
   await notifyGroup(id);
+  checkSoon(req.user.id);
   res.json({ id });
 }));
 
@@ -594,6 +670,53 @@ app.get('/api/admin/log', ...admin, wrap(async (req, res) => {
   res.json(r.rows);
 }));
 
+/* Analyse automatique des séries déjà publiées (langage interdit / trop de liens) : les séries fautives sont masquées. */
+async function scanDecks() {
+  const r = await pool.query(
+    `SELECT d.id, d.owner_id, d.title || ' ' || d.description || ' ' || COALESCE((SELECT string_agg(front || ' ' || back, ' ') FROM cards WHERE deck_id=d.id), '') AS txt
+     FROM decks d WHERE d.published AND NOT d.hidden`);
+  let hidden = 0;
+  for (const d of r.rows) {
+    if (mod.badWords(d.txt) || mod.countLinks(d.txt) > 3) {
+      await pool.query('UPDATE decks SET hidden=true WHERE id=$1', [d.id]);
+      await pool.query("INSERT INTO mod_log(user_id, kind, detail) VALUES($1,'analyse_serie',$2)", [d.owner_id, d.txt.slice(0, 150)]);
+      hidden++;
+    }
+  }
+  return { scanned: r.rows.length, hidden };
+}
+
+app.get('/api/admin/decks', ...admin, wrap(async (req, res) => {
+  const q = like(req.query.q);
+  const r = await pool.query(
+    `SELECT d.id, d.title, d.published, d.hidden, u.username AS author,
+      (SELECT COUNT(*) FROM cards c WHERE c.deck_id=d.id)::int AS count,
+      (SELECT COUNT(*) FROM reports r WHERE r.type='deck' AND r.target_id=d.id AND r.status='open')::int AS reports
+     FROM decks d JOIN users u ON u.id=d.owner_id
+     WHERE (d.published OR d.hidden) AND ($1='' OR d.title ILIKE '%'||$1||'%' OR u.username ILIKE '%'||$1||'%')
+     ORDER BY reports DESC, d.updated_at DESC LIMIT 60`, [q]);
+  res.json(r.rows);
+}));
+
+app.post('/api/admin/decks/scan', ...admin, wrap(async (req, res) => {
+  res.json(await scanDecks());
+}));
+
+app.post('/api/admin/decks/:id/hide', ...admin, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const hidden = !!req.body.hidden;
+  await pool.query('UPDATE decks SET hidden=$1 WHERE id=$2', [hidden, id]);
+  if (!hidden) await pool.query("UPDATE reports SET status='dismissed' WHERE type='deck' AND target_id=$1 AND status='open'", [id]);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/admin/decks/:id', ...admin, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  await pool.query('DELETE FROM decks WHERE id=$1', [id]);
+  await pool.query("UPDATE reports SET status='resolved' WHERE type='deck' AND target_id=$1", [id]);
+  res.json({ ok: true });
+}));
+
 /* ---------- Temps réel (Socket.IO) ---------- */
 io.use(async (socket, next) => {
   try {
@@ -609,6 +732,7 @@ io.use(async (socket, next) => {
 async function gate(socket, body) {
   const me = (await pool.query('SELECT banned, muted_until, is_admin FROM users WHERE id=$1', [socket.user.id])).rows[0];
   if (!me || me.banned) { socket.emit('blocked', { reason: 'Ce compte a été banni.' }); socket.disconnect(); return false; }
+  socket.isAdmin = !!me.is_admin;
   if (me.is_admin) return true;
   if (me.muted_until && new Date(me.muted_until) > new Date()) {
     const min = Math.ceil((new Date(me.muted_until) - new Date()) / 60000);
@@ -627,16 +751,24 @@ async function gate(socket, body) {
   return false;
 }
 
-/* 1 point par message accepté (3 caractères minimum), plafonné par jour. */
+/* 1 point par message accepté (3 caractères minimum), plafonné par jour (pas de plafond pour l'admin).
+   Compte aussi le nombre total de messages envoyés (trophées). */
 async function award(socket, body) {
-  if (body.length < cos.MIN_LEN) return;
+  const earns = body.length >= cos.MIN_LEN;
+  const cap = socket.isAdmin ? 1000000000 : cos.DAILY_CAP;
   const r = await pool.query(
     `UPDATE users SET
-       points = points + (CASE WHEN points_day IS DISTINCT FROM CURRENT_DATE OR points_today < $2 THEN 1 ELSE 0 END),
-       points_today = CASE WHEN points_day IS DISTINCT FROM CURRENT_DATE THEN 1 WHEN points_today < $2 THEN points_today + 1 ELSE points_today END,
+       msg_count = msg_count + 1,
+       points = points + (CASE WHEN $3 AND (points_day IS DISTINCT FROM CURRENT_DATE OR points_today < $2) THEN 1 ELSE 0 END),
+       points_total = points_total + (CASE WHEN $3 AND (points_day IS DISTINCT FROM CURRENT_DATE OR points_today < $2) THEN 1 ELSE 0 END),
+       points_today = CASE
+         WHEN points_day IS DISTINCT FROM CURRENT_DATE THEN (CASE WHEN $3 THEN 1 ELSE 0 END)
+         WHEN $3 AND points_today < $2 THEN points_today + 1
+         ELSE points_today END,
        points_day = CURRENT_DATE
-     WHERE id=$1 RETURNING points, points_today AS today`, [socket.user.id, cos.DAILY_CAP]);
+     WHERE id=$1 RETURNING points, points_today AS today`, [socket.user.id, cap, earns]);
   if (r.rows[0]) socket.emit('points', { ...r.rows[0], cap: cos.DAILY_CAP });
+  checkSoon(socket.user.id);
 }
 
 io.on('connection', (socket) => {
@@ -699,5 +831,6 @@ async function ensureAdmin() {
 
 init()
   .then(ensureAdmin)
+  .then(() => scanDecks().catch((e) => console.error('analyse des séries :', e.message)))
   .then(() => server.listen(PORT, () => console.log('Sigma Chat sur le port ' + PORT)))
   .catch((e) => { console.error('Erreur base de données :', e.message); process.exit(1); });
