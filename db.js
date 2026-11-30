@@ -122,6 +122,37 @@ async function init() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
 
+    -- Vidéos (les fichiers sont dans le stockage S3 ; ici seulement les informations)
+    CREATE TABLE IF NOT EXISTS videos (
+      id SERIAL PRIMARY KEY,
+      owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      title TEXT NOT NULL DEFAULT '',
+      description TEXT NOT NULL DEFAULT '',
+      object_key TEXT NOT NULL UNIQUE,
+      mime TEXT NOT NULL,
+      size BIGINT NOT NULL DEFAULT 0,
+      duration INT NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'uploading',
+      views INT NOT NULL DEFAULT 0,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS videos_feed ON videos (status, kind, id);
+    CREATE TABLE IF NOT EXISTS video_likes (
+      video_id INT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+      user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      PRIMARY KEY (video_id, user_id)
+    );
+
+    -- Contacts bloqués
+    CREATE TABLE IF NOT EXISTS blocks (
+      blocker_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      blocked_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      PRIMARY KEY (blocker_id, blocked_id)
+    );
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS hidden_for_receiver BOOLEAN NOT NULL DEFAULT false;
+
     -- Annonces affichées en haut de l'appli
     CREATE TABLE IF NOT EXISTS announcements (
       id SERIAL PRIMARY KEY,
