@@ -17,7 +17,7 @@ Les tables sont créées automatiquement au premier démarrage.
 1. Crée un nouveau dépôt (New repository), par exemple `sigma-chat`.
 2. Ajoute les fichiers en gardant EXACTEMENT cette arborescence :
    ```
-   package.json   server.js   db.js   moderation.js   cosmetics.js   trophies.js   render.yaml   .gitignore   README.md
+   package.json   server.js   db.js   moderation.js   badwords.js   cosmetics.js   trophies.js   render.yaml   .gitignore   README.md
    public/index.html  public/style.css  public/app.js
    public/manifest.json  public/icon.svg  public/sw.js
    ```
@@ -79,7 +79,7 @@ Dans l'onglet **Profil**, 20 trophées avec une barre de progression : messages 
 - **À la publication** : une série publiée est refusée si elle contient un mot interdit (titre, description, recto ou verso) ou plus de 3 liens. Chaque tentative donne un avertissement, avec le même barème que les messages (sourdine puis bannissement automatique). Une personne en sourdine ne peut pas publier.
 - **Anti-abus** : 20 publications ou modifications de séries publiées par heure et par personne.
 - **Signalements** : bouton « Signaler » sur chaque série publiée. À 3 signalements de personnes différentes, la série est masquée automatiquement jusqu'à décision d'un admin.
-- **Analyse automatique** : au démarrage du serveur, et à la demande avec le bouton « Analyser toutes les séries publiées » (Admin > Séries), toutes les séries déjà publiées sont vérifiées ; celles qui enfreignent les règles sont masquées. Utile après avoir ajouté des mots dans `BANNED_WORDS`.
+- **Analyse automatique** : au démarrage du serveur, et à la demande avec le bouton « Analyser toutes les séries publiées » (Admin > Séries), toutes les séries déjà publiées sont vérifiées ; celles qui enfreignent les règles sont masquées. Utile après avoir ajouté des mots ou changé le niveau (l'analyse se relance aussi toute seule dans ce cas).
 - **Onglet Admin > Séries** : liste des séries publiées ou masquées (les plus signalées en premier), avec Masquer / Réafficher / Supprimer, et ouverture d'une série pour la lire.
 - Les infractions apparaissent dans Admin > Journal.
 
@@ -118,14 +118,20 @@ Au redémarrage, le compte est créé automatiquement (et son mot de passe est r
 **Ce que peut faire l'admin** : voir les statistiques, traiter les signalements (ignorer, supprimer la série, bannir l'auteur), chercher un utilisateur et le bannir/débannir, le mettre en sourdine 1 h, supprimer son compte (ce qui libère son pseudo), et lire le journal des infractions.
 
 ### Modération automatique
-- **Mots interdits** : messages bloqués et séries refusées à la publication. Le filtre ignore les accents, les majuscules, les chiffres-lettres (`c0nnard`) et les lettres espacées (`c o n n a r d`). Ajoute tes mots dans la variable `BANNED_WORDS` (séparés par des virgules) ou dans la liste de `moderation.js`. Les pseudos sont filtrés aussi.
+- **Dictionnaire complet** (`badwords.js`) : environ 390 mots, 170 expressions et 9 racines couvrant le français, l'anglais, l'espagnol, le portugais, l'italien, l'allemand, le turc, l'arabe, le russe et le polonais (translittérés), classés en 3 niveaux : **grave** (racisme, homophobie, haine, menaces, incitation au suicide), **insulte** (injures) et **grossier** (vulgarités et insultes légères).
+- **Niveau réglable en direct** dans Admin > Mots, sans redéployer : **Souple** = propos graves seulement ; **Normal** (par défaut) = graves + insultes ; **Strict** = + langage grossier. Variable `MODERATION_LEVEL` sur Render pour le niveau de départ.
+- **Le filtre repère les contournements** : accents et majuscules ignorés, chiffres-lettres (`c0nnard`), lettres espacées ou séparées (`c o n n a r d`, `c.o.n.n.a.r.d`), lettres répétées (`connnnard`), chiffres collés (`salope123`), pluriels. Il ne bloque pas les mots courants qui contiennent un mot interdit (`salopette`, `Conan`, `Niger`, `tant pis`, `retard`, `douche`, `pédale de frein`…).
+- **Contextes** : les messages utilisent tout le dictionnaire. Les **séries de cartes** ignorent le niveau « grossier » et une liste de mots tolérés en cours (nazi en histoire, dyke en géologie, bitch en biologie, boche en histoire de 14-18, menaces citées…). Les **pseudos et noms de groupe** bloquent tout.
+- **Gérer les mots toi-même** (Admin > Mots) : ajouter un mot ou une expression à bloquer (avec son niveau ; `mot*` = tous les mots qui commencent ainsi), **autoriser** un mot bloqué à tort (faux positif), supprimer un de tes mots, et **tester un texte** pour voir ce qui serait bloqué dans un message, une série ou un pseudo.
+- Mots ambigus à connaître en mode Strict : `bite` (aussi le mot anglais), `cum` (latin), `cul`. Autorise-les dans Admin > Mots si besoin. Pour ajouter des mots sans l'interface : variable `BANNED_WORDS` (ils sont traités comme des insultes) ; pour en autoriser : `ALLOWED_WORDS`.
+- **Majuscules et répétitions** : un message écrit presque entièrement en majuscules (25 lettres ou plus) ou avec un caractère répété 20 fois est refusé, sans avertissement.
 - **Anti-flood** : plus de 8 messages en 10 secondes = message refusé (sans sanction).
 - **Anti-spam** : même message envoyé 3 fois en 30 secondes, ou plus de 3 liens dans un message = message refusé + avertissement.
-- **Avertissements** : chaque infraction = 1 avertissement. 3 = sourdine de 30 min, 6 = sourdine de 60 min, 9 = bannissement automatique. Un admin peut débannir (cela remet le compteur à zéro).
+- **Avertissements** : une insulte, un langage grossier, trop de liens ou un message répété = 1 avertissement ; un propos **grave** (haine, menace) = **2 avertissements**. À chaque palier de 3 : sourdine de 30 min (puis 60 min au palier 6) ; à 9 : bannissement automatique. Un admin peut débannir (cela remet le compteur à zéro).
 - **Signalements** : chaque utilisateur peut signaler un message reçu ou une série publiée. Une série signalée par 3 personnes différentes est masquée automatiquement jusqu'à décision d'un admin.
 - Une personne en sourdine ne peut ni envoyer de message ni publier de série.
 
-La liste de mots par défaut est volontairement courte : complète-la selon ta communauté.
+Aucun dictionnaire n'est parfait : surveille Admin > Journal les premiers jours et ajuste avec Admin > Mots.
 
 ### Tester en local
 ```
