@@ -19,6 +19,9 @@ services:
         sync: false
       - key: BANNED_WORDS
         sync: false
+      - key: ALLOWED_WORDS
+        sync: false
+      - key: MODERATION_LEVEL
+        value: normal
       - key: POINTS_DAILY_CAP
         value: "200"
-      
