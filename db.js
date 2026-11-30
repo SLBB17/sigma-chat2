@@ -110,6 +110,18 @@ async function init() {
     );
     CREATE INDEX IF NOT EXISTS chat_group_messages_group ON chat_group_messages (group_id, id);
 
+    -- Modération : niveau choisi par l'admin et mots ajoutés / autorisés
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS mod_words (
+      word TEXT PRIMARY KEY,
+      kind TEXT NOT NULL,
+      level TEXT NOT NULL DEFAULT 'insulte',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+
     -- Annonces affichées en haut de l'appli
     CREATE TABLE IF NOT EXISTS announcements (
       id SERIAL PRIMARY KEY,
