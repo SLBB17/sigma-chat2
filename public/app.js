@@ -570,6 +570,45 @@ const loadAdmin = safe(async () => {
           <button class="del" data-a="ban" data-id="${r.id}" data-confirm="Bannir l'auteur ?">Bannir l'auteur</button>
         </div></div>`).join('') : '<p class="empty">Aucun signalement ouvert.</p>';
     $$('[data-a]', box).forEach((b) => adminAct(b, (d) => api('/admin/reports/' + d.id + '/resolve', 'POST', { action: d.a })));
+  } else if (adminView === 'words') {
+    const m = await api('/admin/moderation');
+    const LV = { souple: 'Souple', normal: 'Normal', strict: 'Strict' };
+    const LVL = { grave: 'Grave', insulte: 'Insulte', vulgaire: 'Grossier' };
+    box.innerHTML = `
+      <div class="row deck full"><div class="grow"><div class="name">Niveau de modération des messages</div>
+        <div class="seg inline-seg" id="modLevel">${Object.keys(LV).map((k) => `<button data-lv="${k}" class="${m.level === k ? 'on' : ''}">${LV[k]}</button>`).join('')}</div>
+        <div class="sub wrap"><b>Souple</b> : propos haineux, racistes, homophobes et menaces. <b>Normal</b> : + insultes. <b>Strict</b> : + langage vulgaire et grossier.
+        Dictionnaire intégré : ${m.stats.words} mots, ${m.stats.phrases} expressions, ${m.stats.prefixes} racines (français, anglais, espagnol, portugais, italien, allemand, turc, arabe, russe, polonais).</div></div></div>
+      <div class="row deck full"><div class="grow"><div class="name">Tester un texte</div>
+        <div class="inline"><input id="modTest" placeholder="Écris un texte à tester…" style="margin:0;flex:1;min-width:180px"><button class="btn small" id="modTestBtn">Tester</button></div>
+        <div class="sub wrap" id="modTestOut"></div></div></div>
+      <div class="row deck full"><div class="grow"><div class="name">Ajouter un mot</div>
+        <div class="inline"><input id="modWord" placeholder="mot ou expression (mot* = tous les mots qui commencent ainsi)" style="margin:0;flex:1;min-width:180px" maxlength="40">
+          <select id="modKind"><option value="ban">Interdire</option><option value="allow">Autoriser (faux positif)</option></select>
+          <select id="modWLevel"><option value="insulte">Insulte</option><option value="grave">Grave</option><option value="vulgaire">Grossier</option></select>
+          <button class="btn small" id="modAdd">Ajouter</button></div></div></div>`
+      + (m.words.length ? m.words.map((w) => `
+      <div class="row deck"><div class="top"><div class="grow"><div class="name">${esc(w.word)}</div>
+        <div class="sub">${w.kind === 'allow' ? 'Autorisé' : 'Interdit, niveau ' + (LVL[w.level] || w.level)}</div></div>
+        <span class="tag">${w.kind === 'allow' ? 'Autorisé' : 'Interdit'}</span></div>
+        <div class="acts"><button class="del" data-mw="${esc(w.word)}">Supprimer</button></div></div>`).join('')
+      : '<p class="empty">Aucun mot personnalisé. Ajoute des mots à bloquer, ou autorise un mot bloqué à tort.</p>');
+    $$('#modLevel button').forEach((b) => (b.onclick = safe(async () => {
+      await api('/admin/moderation/level', 'POST', { level: b.dataset.lv }); toast('Niveau : ' + LV[b.dataset.lv]); loadAdmin();
+    })));
+    $('#modTestBtn').onclick = safe(async () => {
+      const r = await api('/admin/moderation/test', 'POST', { text: $('#modTest').value });
+      const f = (x) => (x ? '🚫 ' + esc(x.word) + ' (' + (LVL[x.level] || x.level) + ')' : '✅ accepté');
+      $('#modTestOut').innerHTML = 'Message : ' + f(r.chat) + '<br>Série de cartes : ' + f(r.deck) + '<br>Pseudo / nom de groupe : ' + f(r.pseudo)
+        + (r.links > 3 ? '<br>🚫 trop de liens (' + r.links + ')' : '');
+    });
+    $('#modAdd').onclick = safe(async () => {
+      await api('/admin/moderation/words', 'POST', { word: $('#modWord').value, kind: $('#modKind').value, level: $('#modWLevel').value });
+      toast('Mot enregistré'); loadAdmin();
+    });
+    $$('[data-mw]', box).forEach((b) => (b.onclick = safe(async () => {
+      await api('/admin/moderation/words?word=' + encodeURIComponent(b.dataset.mw), 'DELETE'); toast('Mot supprimé'); loadAdmin();
+    })));
   } else if (adminView === 'news') {
     const list = await api('/admin/announcements');
     box.innerHTML = `
