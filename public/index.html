@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Sigma Chat</title>
   <meta name="theme-color" content="#000000">
+  <meta name="description" content="Sigma Chat : discute avec tes amis, crée des groupes, partage des cartes de révision et gagne des trophées et des cosmétiques.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Sigma Chat">
+  <meta property="og:description" content="Discute, révise avec des cartes, gagne des points et des trophées. Rejoins-nous !">
+  <meta name="twitter:card" content="summary">
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -52,6 +57,20 @@
     <div id="decks" class="list grid"></div>
   </section>
 
+  <section id="tab-videos" class="tab" hidden>
+    <header>
+      <h2>Vidéos</h2>
+      <button id="uploadBtn" class="btn small">Publier</button>
+    </header>
+    <div class="seg" id="vidSeg">
+      <button data-k="short" class="on">Shorts</button>
+      <button data-k="long">Vidéos</button>
+      <button data-k="mine">Mes vidéos</button>
+    </div>
+    <p id="vidNote" class="pad muted small-text" hidden></p>
+    <div id="vidFeed" class="shorts"></div>
+  </section>
+
   <section id="tab-shop" class="tab" hidden>
     <header>
       <h2>Boutique</h2>
@@ -77,7 +96,10 @@
     </div>
     <h3 class="sect pad">Trophées <span id="trophyCount" class="muted"></span></h3>
     <div id="trophyList" class="list grid"></div>
+    <h3 class="sect pad">Contacts bloqués</h3>
+    <div id="blockList" class="list"></div>
     <div class="pad">
+      <button id="inviteBtn" class="btn">Inviter des amis</button>
       <button id="logout" class="btn ghost">Se déconnecter</button>
       <button id="deleteAcc" class="btn danger">Supprimer mon compte</button>
       <p class="muted small-text">Supprimer ton compte efface tes messages, tes séries, tes points, tes trophées et tes cosmétiques, et libère ton pseudo.</p>
@@ -89,6 +111,7 @@
     <p id="adminStats" class="pad muted small-text"></p>
     <div class="seg" id="adminSeg">
       <button data-v="reports" class="on">Signalements</button>
+      <button data-v="videos">Vidéos</button>
       <button data-v="words">Mots</button>
       <button data-v="news">Annonces</button>
       <button data-v="decks">Séries</button>
@@ -103,6 +126,7 @@
     <div class="brand">Sigma Chat</div>
     <button data-tab="chats" class="on">Discussions</button>
     <button data-tab="cards">Cartes</button>
+    <button data-tab="videos">Vidéos</button>
     <button data-tab="shop">Boutique</button>
     <button data-tab="profile">Profil</button>
     <button data-tab="admin" id="adminTabBtn" hidden>Admin</button>
@@ -114,6 +138,7 @@
   <header>
     <button id="chatBack" class="icon" aria-label="Retour">‹</button>
     <h2 id="chatName"></h2>
+    <button id="blockBtn" class="btn ghost small" hidden>Bloquer</button>
     <button id="groupInfoBtn" class="btn ghost small" hidden>Infos</button>
   </header>
   <div id="msgs"></div>
@@ -123,6 +148,37 @@
     <input id="msgInput" placeholder="Écris un message" autocomplete="off" maxlength="2000">
     <button class="btn">Envoyer</button>
   </form>
+</section>
+
+<section id="player" class="overlay" hidden>
+  <header>
+    <button id="plBack" class="icon" aria-label="Retour">‹</button>
+    <h2 id="plTitle"></h2>
+  </header>
+  <div class="scroll">
+    <video id="plVideo" controls playsinline></video>
+    <div class="pad" id="plMeta"></div>
+  </div>
+</section>
+
+<section id="upload" class="overlay" hidden>
+  <header>
+    <button id="upBack" class="icon" aria-label="Retour">‹</button>
+    <h2>Publier une vidéo</h2>
+  </header>
+  <div class="scroll pad">
+    <div class="seg inline-seg" id="upKind">
+      <button data-k="short" class="on">Short</button>
+      <button data-k="long">Vidéo longue</button>
+    </div>
+    <p id="upInfo" class="muted small-text"></p>
+    <input id="upFile" type="file" accept="video/mp4,video/webm,video/quicktime">
+    <input id="upTitle" placeholder="Titre" maxlength="100">
+    <textarea id="upDesc" placeholder="Description (facultatif)" maxlength="500"></textarea>
+    <label class="check"><input type="checkbox" id="upCert"> Je certifie avoir les droits sur cette vidéo et qu'elle respecte les règles du site : rien de choquant, haineux, sexuel ou illégal.</label>
+    <div class="bar" id="upBar" hidden><span style="width:0"></span></div>
+    <button id="upGo" class="btn">Envoyer</button>
+  </div>
 </section>
 
 <section id="groupNew" class="overlay" hidden>
