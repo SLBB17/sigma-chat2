@@ -137,6 +137,8 @@ function showTab(name) {
   if (name !== 'chats' && chatWith) { chatWith = null; $('#chat').hidden = true; }
   if (name === 'chats') loadConvs();
   if (name === 'cards') loadDecks();
+  if (name !== 'videos') $$('#vidFeed video').forEach((v) => v.pause());
+  if (name === 'videos') loadVideos(true);
   if (name === 'shop') renderShop();
   if (name === 'profile') renderProfile();
   if (name === 'admin') loadAdmin();
@@ -235,7 +237,14 @@ function renderChatHeader() {
   const g = chatWith.kind === 'group';
   $('#chatName').innerHTML = g ? esc(chatWith.name) + ' <span class="muted small-text">' + chatWith.members.length + ' membres</span>' : nameHTML(chatWith.username, chatWith);
   $('#groupInfoBtn').hidden = !g;
+  $('#blockBtn').hidden = g;
 }
+$('#blockBtn').onclick = safe(async () => {
+  if (!chatWith || chatWith.kind !== 'user') return;
+  if (!confirm('Bloquer ' + chatWith.username + ' ? Tu ne recevras plus ses messages et cette personne ne saura pas qu\'elle est bloquée.')) return;
+  await api('/blocks', 'POST', { userId: chatWith.id });
+  toast(chatWith.username + ' est bloqué'); chatWith = null; $('#chat').hidden = true; loadConvs();
+});
 const openChat = safe(async (id) => {
   const d = await api('/messages/' + id);
   chatWith = { kind: 'user', ...d.user };
@@ -267,6 +276,16 @@ function addMsg(m) {
       toast('Message signalé');
     });
     div.append(b);
+    if (chatWith && chatWith.kind === 'group') { // dans un groupe, on peut bloquer l'auteur d'un message
+      const k = document.createElement('button');
+      k.className = 'rep'; k.textContent = 'Bloquer ' + m.sender_name;
+      k.onclick = safe(async () => {
+        if (!confirm('Bloquer ' + m.sender_name + ' ? Tu ne verras plus ses messages, y compris dans les groupes.')) return;
+        await api('/blocks', 'POST', { userId: m.sender_id });
+        toast(m.sender_name + ' est bloqué'); openGroup(chatWith.id);
+      });
+      div.append(k);
+    }
   }
   $('#msgs').append(div);
   $('#msgs').scrollTop = 1e9;
@@ -410,8 +429,18 @@ function renderProfile() {
   $('#meAvatar').textContent = me.username[0].toUpperCase();
   $('#meAvatar').setAttribute('style', styleOf(shop.equipped.frame));
   $('#meName').innerHTML = nameHTML(me.username, myLook());
-  loadTrophies();
+  loadTrophies(); loadBlocks();
 }
+const loadBlocks = safe(async () => {
+  const list = await api('/blocks');
+  $('#blockList').innerHTML = list.length ? list.map((u) => `
+    <div class="row static">${avatarHTML(u.username, u)}<div class="grow"><div class="name">${nameHTML(u.username, u)}</div></div>
+    <button class="mini" data-unblock="${u.id}">Débloquer</button></div>`).join('')
+    : '<p class="empty">Tu n\'as bloqué personne.</p>';
+  $$('[data-unblock]').forEach((b) => (b.onclick = safe(async () => {
+    await api('/blocks/' + b.dataset.unblock, 'DELETE'); toast('Contact débloqué'); loadBlocks();
+  })));
+});
 const loadTrophies = safe(async () => {
   const list = await api('/trophies');
   $('#trophyCount').textContent = '(' + list.filter((t) => t.earned_at).length + '/' + list.length + ')';
@@ -426,6 +455,12 @@ const loadTrophies = safe(async () => {
 });
 $('#soundOn').checked = soundsEnabled();
 $('#soundOn').onchange = () => localStorage.setItem('soundOn', $('#soundOn').checked ? 'on' : 'off');
+$('#inviteBtn').onclick = safe(async () => {
+  const data = { title: 'Sigma Chat', text: 'Rejoins-moi sur Sigma Chat : discussions, groupes, cartes de révision, trophées et cosmétiques !', url: location.origin };
+  if (navigator.share) { try { await navigator.share(data); } catch {} return; }
+  await navigator.clipboard.writeText(data.url);
+  toast('Lien copié : colle-le où tu veux !');
+});
 $('#logout').onclick = logout;
 $('#deleteAcc').onclick = safe(async () => {
   if (!confirm('Supprimer définitivement ton compte, tes messages, tes séries et tes points ?')) return;
@@ -536,6 +571,213 @@ $('#stNext').onclick = () => { study.i = (study.i + 1) % study.cards.length; stu
 $('#stPrev').onclick = () => { study.i = (study.i - 1 + study.cards.length) % study.cards.length; study.flipped = false; renderCard(); };
 $('#stBack').onclick = () => ($('#study').hidden = true);
 
+/* ---------- Vidéos : shorts, vidéos longues, mes vidéos ---------- */
+let vidKind = 'short', vidCfg = null, shortsMuted = true, shortObs = null, moreObs = null;
+const vids = new Map(); // id -> vidéo (pour le lecteur)
+const vidFmt = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+const vidConfig = async () => (vidCfg ||= await api('/videos/config'));
+const VID_STATUS = { pending: 'En attente de validation', published: 'Publiée', hidden: 'Masquée' };
+
+$$('#vidSeg button').forEach((b) => (b.onclick = () => {
+  vidKind = b.dataset.k;
+  $$('#vidSeg button').forEach((x) => x.classList.toggle('on', x === b));
+  loadVideos(true);
+}));
+
+function shortHTML(v) {
+  return `<div class="short" data-id="${v.id}"><div class="s-wrap">
+    <video src="${esc(v.url)}" loop playsinline preload="metadata" muted></video>
+    <div class="s-info"><div>${nameHTML(v.author, v)}</div><div class="s-title">${esc(v.title)}</div></div>
+    <div class="s-side">
+      <button class="s-btn${v.liked ? ' on' : ''}" data-like="${v.id}" aria-label="J'aime">❤<small>${v.likes}</small></button>
+      <button class="s-btn" data-mute aria-label="Son">${shortsMuted ? '🔇' : '🔊'}</button>
+      <button class="s-btn" data-vrep="${v.id}" aria-label="Signaler">⚑</button>
+    </div></div></div>`;
+}
+function cardHTML(v) {
+  return `<div class="row deck vcard" data-play="${v.id}"><div class="vthumb">
+    <video src="${esc(v.url)}#t=0.5" preload="metadata" muted playsinline></video><span class="vdur">${vidFmt(v.duration)}</span></div>
+    <div class="top"><div class="grow"><div class="name">${esc(v.title)}</div>
+    <div class="sub">${nameHTML(v.author, v)}</div><div class="sub">${v.views} vue(s), ❤ ${v.likes}</div></div></div></div>`;
+}
+
+const toggleLike = safe(async (id, btn) => {
+  const r = await api('/videos/' + id + '/like', 'POST');
+  btn.classList.toggle('on', r.liked);
+  const small = $('small', btn); if (small) small.textContent = r.likes; else btn.textContent = '❤ ' + r.likes;
+  const v = vids.get(Number(id)); if (v) { v.liked = r.liked; v.likes = r.likes; }
+});
+const reportVideo = safe(async (id) => {
+  if (!confirm('Signaler cette vidéo aux modérateurs ?')) return;
+  await api('/reports', 'POST', { type: 'video', id }); toast('Vidéo signalée');
+});
+
+function wireShorts() {
+  const feed = $('#vidFeed');
+  $$('.short', feed).forEach((el) => {
+    if (el.dataset.wired) return;
+    el.dataset.wired = '1';
+    const video = $('video', el);
+    video.onclick = () => (video.paused ? video.play() : video.pause());
+    $('[data-like]', el).onclick = (e) => toggleLike(el.dataset.id, e.currentTarget);
+    $('[data-vrep]', el).onclick = () => reportVideo(el.dataset.id);
+    $('[data-mute]', el).onclick = () => {
+      shortsMuted = !shortsMuted;
+      $$('#vidFeed video').forEach((x) => (x.muted = shortsMuted));
+      $$('#vidFeed [data-mute]').forEach((x) => (x.textContent = shortsMuted ? '🔇' : '🔊'));
+    };
+    shortObs.observe(el);
+  });
+}
+function setupShortObservers() {
+  if (shortObs) shortObs.disconnect();
+  shortObs = new IntersectionObserver((entries) => {
+    entries.forEach((e) => {
+      const video = $('video', e.target);
+      if (e.isIntersecting && e.intersectionRatio >= 0.6) {
+        video.muted = shortsMuted; video.play().catch(() => {});
+        if (!e.target.dataset.seen) { e.target.dataset.seen = '1'; api('/videos/' + e.target.dataset.id + '/view', 'POST').catch(() => {}); }
+      } else video.pause();
+    });
+  }, { root: $('#vidFeed'), threshold: [0, 0.6] });
+}
+
+let vidMore = null; // { before }
+const loadVideos = safe(async (reset = true) => {
+  const cfg = await vidConfig();
+  const feed = $('#vidFeed'), note = $('#vidNote');
+  $$('#vidFeed video').forEach((v) => v.pause());
+  if (!cfg.enabled) {
+    feed.innerHTML = ''; $('#uploadBtn').hidden = true; note.hidden = false;
+    note.textContent = me.is_admin ? 'Les vidéos ne sont pas encore configurées : ajoute les variables S3_* sur Render (voir le README).' : 'Les vidéos arrivent bientôt !';
+    return;
+  }
+  note.hidden = true; $('#uploadBtn').hidden = false;
+  if (vidKind === 'mine') {
+    feed.className = 'vgrid list';
+    const list = await api('/videos/mine');
+    list.forEach((v) => vids.set(v.id, v));
+    feed.innerHTML = list.length ? list.map((v) => `
+      <div class="row deck"><div class="top" data-play="${v.id}"><div class="grow"><div class="name">${esc(v.title)}</div>
+        <div class="sub">${v.kind === 'short' ? 'Short' : 'Vidéo longue'}, ${vidFmt(v.duration)}, ${v.views} vue(s), ❤ ${v.likes}</div></div>
+        <span class="tag">${VID_STATUS[v.status] || v.status}</span></div>
+        <div class="acts"><button class="del" data-vdel="${v.id}">Supprimer</button></div></div>`).join('')
+      : '<p class="empty">Tu n\'as pas encore publié de vidéo. Touche « Publier » pour commencer.</p>';
+    $$('[data-play]', feed).forEach((e) => (e.onclick = () => openPlayer(Number(e.dataset.play))));
+    $$('[data-vdel]', feed).forEach((b) => (b.onclick = safe(async () => {
+      if (!confirm('Supprimer cette vidéo ?')) return;
+      await api('/videos/' + b.dataset.vdel, 'DELETE'); toast('Vidéo supprimée'); loadVideos(true);
+    })));
+    return;
+  }
+  const isShort = vidKind === 'short';
+  const url = '/videos?kind=' + vidKind + (reset || !vidMore ? '' : '&before=' + vidMore);
+  const d = await api(url);
+  d.videos.forEach((v) => vids.set(v.id, v));
+  if (reset) { feed.className = isShort ? 'shorts' : 'vgrid list'; feed.innerHTML = ''; feed.scrollTop = 0; }
+  $$('.vmore, .vsentinel', feed).forEach((x) => x.remove());
+  if (!d.videos.length && reset) {
+    feed.innerHTML = '<p class="empty">Aucune vidéo pour le moment. Sois le premier à publier !</p>'; return;
+  }
+  feed.insertAdjacentHTML('beforeend', d.videos.map(isShort ? shortHTML : cardHTML).join(''));
+  vidMore = d.videos.length ? d.videos[d.videos.length - 1].id : null;
+  if (isShort) {
+    if (reset || !shortObs) setupShortObservers();
+    wireShorts();
+    if (d.more) { // charge la suite quand on arrive au dernier short
+      feed.insertAdjacentHTML('beforeend', '<div class="vsentinel"></div>');
+      if (moreObs) moreObs.disconnect();
+      moreObs = new IntersectionObserver((en) => { if (en[0].isIntersecting) { moreObs.disconnect(); loadVideos(false); } }, { root: feed });
+      moreObs.observe($('.vsentinel', feed));
+    }
+  } else {
+    $$('[data-play]', feed).forEach((e) => (e.onclick = () => openPlayer(Number(e.dataset.play))));
+    if (d.more) {
+      feed.insertAdjacentHTML('beforeend', '<button class="btn ghost full vmore">Voir plus</button>');
+      $('.vmore', feed).onclick = () => loadVideos(false);
+    }
+  }
+});
+
+/* Lecteur (vidéos longues, Mes vidéos, admin) */
+function openPlayer(id) {
+  const v = vids.get(id); if (!v) return;
+  $('#plTitle').textContent = v.title;
+  const p = $('#plVideo'); p.src = v.url; p.play().catch(() => {});
+  $('#plMeta').innerHTML = `<div>${nameHTML(v.author, v)}</div>
+    <div class="sub">${v.views} vue(s)${v.status && v.status !== 'published' ? ' · ' + (VID_STATUS[v.status] || v.status) : ''}</div>
+    <p class="vdesc">${esc(v.description || '')}</p>
+    <div class="inline"><button class="btn small ${v.liked ? '' : 'ghost'}" id="plLike">❤ ${v.likes}</button>
+    ${v.owner_id === me.id ? '' : '<button class="btn small ghost" id="plRep">Signaler</button>'}</div>`;
+  $('#plLike').onclick = (e) => toggleLike(id, e.currentTarget);
+  const rep = $('#plRep'); if (rep) rep.onclick = () => reportVideo(id);
+  $('#player').hidden = false;
+  if (v.status === 'published') api('/videos/' + id + '/view', 'POST').catch(() => {});
+}
+$('#plBack').onclick = () => { $('#plVideo').pause(); $('#plVideo').removeAttribute('src'); $('#player').hidden = true; };
+
+/* Envoi d'une vidéo : directement vers le stockage (le serveur ne reçoit pas le fichier) */
+let upKind = 'short';
+const readDuration = (file) => new Promise((resolve, reject) => {
+  const v = document.createElement('video'), url = URL.createObjectURL(file);
+  v.preload = 'metadata';
+  v.onloadedmetadata = () => { URL.revokeObjectURL(url); resolve(Math.ceil(v.duration || 0)); };
+  v.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Impossible de lire cette vidéo (essaie un fichier MP4).')); };
+  v.src = url;
+});
+const putFile = (url, file, type, onProgress) => new Promise((resolve, reject) => {
+  const x = new XMLHttpRequest();
+  x.open('PUT', url);
+  x.setRequestHeader('Content-Type', type);
+  x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((100 * e.loaded) / e.total)); };
+  x.onload = () => (x.status >= 200 && x.status < 300 ? resolve() : reject(new Error('Échec de l\'envoi (' + x.status + '). Vérifie la configuration CORS du stockage.')));
+  x.onerror = () => reject(new Error('Envoi impossible : vérifie la configuration CORS du stockage.'));
+  x.send(file);
+});
+function upInfoText(cfg) {
+  return upKind === 'short'
+    ? 'Short : ' + cfg.shortMaxSec + ' secondes maximum, ' + cfg.shortMaxMb + ' Mo maximum. MP4, WebM ou MOV.'
+    : 'Vidéo longue : ' + cfg.longMaxMin + ' minutes maximum, ' + cfg.longMaxMb + ' Mo maximum. MP4, WebM ou MOV.';
+}
+$$('#upKind button').forEach((b) => (b.onclick = safe(async () => {
+  upKind = b.dataset.k;
+  $$('#upKind button').forEach((x) => x.classList.toggle('on', x === b));
+  $('#upInfo').textContent = upInfoText(await vidConfig());
+})));
+$('#uploadBtn').onclick = safe(async () => {
+  const cfg = await vidConfig();
+  $('#upFile').value = ''; $('#upTitle').value = ''; $('#upDesc').value = ''; $('#upCert').checked = false;
+  $('#upBar').hidden = true; $('#upInfo').textContent = upInfoText(cfg) + (cfg.review && !me.is_admin ? ' Tes premières vidéos sont vérifiées par un modérateur avant publication.' : '');
+  $('#upload').hidden = false;
+});
+$('#upBack').onclick = () => ($('#upload').hidden = true);
+$('#upGo').onclick = safe(async () => {
+  const cfg = await vidConfig();
+  const file = $('#upFile').files[0];
+  if (!file) throw new Error('Choisis une vidéo');
+  const title = $('#upTitle').value.trim();
+  if (!title) throw new Error('Donne un titre à ta vidéo');
+  if (!$('#upCert').checked) throw new Error('Coche la case de certification');
+  const maxMb = upKind === 'short' ? cfg.shortMaxMb : cfg.longMaxMb;
+  if (file.size > maxMb * 1048576) throw new Error('Fichier trop lourd (maximum ' + maxMb + ' Mo)');
+  const duration = await readDuration(file);
+  if (upKind === 'short' && duration > cfg.shortMaxSec) throw new Error('Un short dure ' + cfg.shortMaxSec + ' secondes maximum (ta vidéo : ' + duration + ' s)');
+  if (upKind === 'long' && duration > cfg.longMaxMin * 60) throw new Error('Une vidéo longue dure ' + cfg.longMaxMin + ' minutes maximum');
+  const bar = $('#upBar'), fill = $('span', bar);
+  $('#upGo').disabled = true; bar.hidden = false; fill.style.width = '0%';
+  try {
+    const type = file.type || 'video/mp4';
+    const u = await api('/videos/upload-url', 'POST', { kind: upKind, contentType: type, size: file.size });
+    await putFile(u.uploadUrl, file, u.contentType, (p) => (fill.style.width = p + '%'));
+    const r = await api('/videos/' + u.id + '/complete', 'POST', { title, description: $('#upDesc').value, duration, certified: true });
+    toast(r.status === 'published' ? 'Vidéo publiée !' : 'Vidéo envoyée : elle sera visible après validation.');
+    $('#upload').hidden = true;
+    vidKind = 'mine';
+    $$('#vidSeg button').forEach((x) => x.classList.toggle('on', x.dataset.k === 'mine'));
+    loadVideos(true);
+  } finally { $('#upGo').disabled = false; bar.hidden = true; }
+});
+
 /* ---------- Administration ---------- */
 let adminView = 'reports';
 $$('#adminSeg button').forEach((b) => (b.onclick = () => {
@@ -555,21 +797,44 @@ const adminAct = (btn, fn) => (btn.onclick = safe(async () => {
 const loadAdmin = safe(async () => {
   const st = await api('/admin/stats');
   $('#adminStats').textContent = st.users + ' comptes, ' + st.messages + ' messages, ' + st.decks + ' séries, ' +
-    st.reports + ' signalement(s) ouvert(s), ' + st.banned + ' banni(s)';
+    st.reports + ' signalement(s) ouvert(s), ' + st.banned + ' banni(s), ' + st.pending_videos + ' vidéo(s) à valider';
   const box = $('#adminList');
   if (adminView === 'reports') {
     const list = await api('/admin/reports');
     box.innerHTML = list.length ? list.map((r) => `
       <div class="row deck"><div class="grow">
-        <div class="name">${r.type === 'deck' ? 'Série' : 'Message'} de ${esc(r.target_name)}</div>
+        <div class="name">${r.type === 'deck' ? 'Série' : r.type === 'video' ? 'Vidéo' : 'Message'} de ${esc(r.target_name)}</div>
         <div class="sub wrap">${esc(r.snippet)}</div>
         <div class="sub">signalé par ${esc(r.reporter_name)}</div></div>
         <div class="acts">
           <button data-a="dismiss" data-id="${r.id}">Ignorer</button>
           ${r.type === 'deck' ? `<button class="del" data-a="delete_deck" data-id="${r.id}" data-confirm="Supprimer cette série ?">Supprimer la série</button>` : ''}
+          ${r.type === 'video' ? `<button class="del" data-a="delete_video" data-id="${r.id}" data-confirm="Supprimer cette vidéo ?">Supprimer la vidéo</button>` : ''}
           <button class="del" data-a="ban" data-id="${r.id}" data-confirm="Bannir l'auteur ?">Bannir l'auteur</button>
         </div></div>`).join('') : '<p class="empty">Aucun signalement ouvert.</p>';
     $$('[data-a]', box).forEach((b) => adminAct(b, (d) => api('/admin/reports/' + d.id + '/resolve', 'POST', { action: d.a })));
+  } else if (adminView === 'videos') {
+    const list = await api('/admin/videos');
+    list.forEach((v) => vids.set(v.id, v));
+    const ST = { pending: 'À valider', published: 'Publiée', hidden: 'Masquée' };
+    box.innerHTML = list.length ? list.map((v) => `
+      <div class="row deck"><div class="top" data-pv="${v.id}"><div class="grow"><div class="name">${esc(v.title)}</div>
+        <div class="sub">par ${esc(v.author)}, ${v.kind === 'short' ? 'short' : 'longue'}, ${vidFmt(v.duration)}, ${Math.round(v.size / 1048576)} Mo, ${v.views} vue(s), ${v.reports} signalement(s)</div></div>
+        <span class="tag">${ST[v.status] || v.status}</span></div>
+        <div class="acts">
+          <button data-vplay="${v.id}">Regarder</button>
+          ${v.status === 'pending' ? `<button data-vd="approve" data-id="${v.id}">Approuver</button>` : ''}
+          ${v.status === 'published' ? `<button data-vd="hide" data-id="${v.id}" data-state="false">Masquer</button>` : ''}
+          ${v.status === 'hidden' ? `<button data-vd="hide" data-id="${v.id}" data-state="true">Réafficher</button>` : ''}
+          <button class="del" data-vd="del" data-id="${v.id}" data-confirm="Supprimer cette vidéo et son fichier ?">Supprimer</button></div></div>`).join('')
+      : '<p class="empty">Aucune vidéo pour le moment.</p>';
+    $$('[data-pv]', box).forEach((e) => (e.onclick = () => openPlayer(Number(e.dataset.pv))));
+    $$('[data-vplay]', box).forEach((b) => (b.onclick = () => openPlayer(Number(b.dataset.vplay))));
+    $$('[data-vd]', box).forEach((b) => adminAct(b, (d) => {
+      if (d.vd === 'approve') return api('/admin/videos/' + d.id + '/approve', 'POST');
+      if (d.vd === 'hide') return api('/admin/videos/' + d.id + '/hide', 'POST', { hidden: d.state !== 'true' });
+      return api('/admin/videos/' + d.id, 'DELETE');
+    }));
   } else if (adminView === 'words') {
     const m = await api('/admin/moderation');
     const LV = { souple: 'Souple', normal: 'Normal', strict: 'Strict' };
