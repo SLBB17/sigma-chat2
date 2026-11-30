@@ -49,14 +49,15 @@ const adminOnly = (req, res, next) => (req.user.is_admin ? next() : res.status(4
 
 /* Modération automatique : chaque infraction = 1 avertissement.
    3 avertissements = sourdine de 30 min, 6 = 60 min, 9 = bannissement automatique. Les admins sont exemptés. */
-async function strike(userId, kind, detail) {
-  const r = await pool.query('UPDATE users SET strikes = strikes + 1 WHERE id=$1 AND NOT is_admin RETURNING strikes', [userId]);
+async function strike(userId, kind, detail, weight = 1) {
+  const r = await pool.query('UPDATE users SET strikes = strikes + $2 WHERE id=$1 AND NOT is_admin RETURNING strikes', [userId, weight]);
   if (!r.rows[0]) return 'warned';
-  const n = r.rows[0].strikes;
+  const n = r.rows[0].strikes, old = n - weight;
   await pool.query('INSERT INTO mod_log(user_id, kind, detail) VALUES($1,$2,$3)', [userId, kind, String(detail).slice(0, 200)]);
   if (n >= 9) { await pool.query('UPDATE users SET banned=true WHERE id=$1', [userId]); return 'banned'; }
-  if (n % 3 === 0) {
-    await pool.query("UPDATE users SET muted_until = now() + ($2 * interval '30 minutes') WHERE id=$1", [userId, n / 3]);
+  const tiers = Math.floor(n / 3);
+  if (tiers > Math.floor(old / 3)) { // on franchit un palier de 3 : sourdine de 30 min x palier
+    await pool.query("UPDATE users SET muted_until = now() + ($2 * interval '30 minutes') WHERE id=$1", [userId, tiers]);
     return 'muted';
   }
   return 'warned';
@@ -68,7 +69,7 @@ async function deckIssue(user, d) {
   if (!d.published || user.is_admin) return null;
   if (user.muted) return 'Tu es en sourdine : tu ne peux pas publier pour le moment.';
   const text = deckText(d);
-  const bad = mod.badWords(text);
+  const bad = mod.badWords(text, 'deck');
   if (bad || mod.countLinks(text) > 3) {
     const st = await strike(user.id, bad ? 'serie_langage' : 'serie_liens', text.slice(0, 150));
     let msg = bad ? 'Cette série contient un langage interdit : elle ne peut pas être publiée.' : 'Cette série contient trop de liens : elle ne peut pas être publiée.';
@@ -106,7 +107,7 @@ app.post('/api/register', wrap(async (req, res) => {
   if (SIGMA_LOGIN_URL) return res.status(403).json({ error: 'Connecte-toi avec ton compte Sigma Exchange.' });
   const { username, password } = req.body || {};
   if (!PSEUDO_RE.test(username || '')) return res.status(400).json({ error: 'Pseudo : 3 à 20 caractères (lettres, chiffres, _)' });
-  if (mod.badWords(username)) return res.status(400).json({ error: 'Ce pseudo n\'est pas autorisé' });
+  if (mod.badWords(username, 'pseudo')) return res.status(400).json({ error: 'Ce pseudo n\'est pas autorisé' });
   if (ADMIN_USERNAME && username.toLowerCase() === ADMIN_USERNAME.toLowerCase()) return res.status(409).json({ error: 'Ce pseudo est déjà pris' });
   if (!password || password.length < 6) return res.status(400).json({ error: 'Mot de passe : 6 caractères minimum' });
   const hash = await bcrypt.hash(password, 10);
@@ -474,7 +475,7 @@ app.post('/api/groups', auth, wrap(async (req, res) => {
   if (req.user.muted) return res.status(400).json({ error: 'Tu es en sourdine : tu ne peux pas créer de groupe pour le moment.' });
   const name = cleanGroupName(req.body.name);
   if (!name) return res.status(400).json({ error: 'Donne un nom au groupe' });
-  if (!req.user.is_admin && mod.badWords(name)) return res.status(400).json({ error: 'Ce nom de groupe n\'est pas autorisé' });
+  if (!req.user.is_admin && mod.badWords(name, 'pseudo')) return res.status(400).json({ error: 'Ce nom de groupe n\'est pas autorisé' });
   const ids = [...new Set((Array.isArray(req.body.members) ? req.body.members : []).map((n) => parseInt(n, 10)).filter((n) => n && n !== req.user.id))].slice(0, GROUP_MAX - 1);
   const owned = await pool.query('SELECT COUNT(*)::int AS n FROM chat_groups WHERE owner_id=$1', [req.user.id]);
   if (owned.rows[0].n >= GROUPS_OWNED_MAX) return res.status(400).json({ error: 'Tu as atteint la limite de ' + GROUPS_OWNED_MAX + ' groupes créés.' });
@@ -515,7 +516,7 @@ app.put('/api/groups/:id', auth, wrap(async (req, res) => {
   const gid = parseInt(req.params.id, 10);
   const name = cleanGroupName(req.body.name);
   if (!name) return res.status(400).json({ error: 'Donne un nom au groupe' });
-  if (!req.user.is_admin && mod.badWords(name)) return res.status(400).json({ error: 'Ce nom de groupe n\'est pas autorisé' });
+  if (!req.user.is_admin && mod.badWords(name, 'pseudo')) return res.status(400).json({ error: 'Ce nom de groupe n\'est pas autorisé' });
   const r = await pool.query('UPDATE chat_groups SET name=$1 WHERE id=$2 AND owner_id=$3 RETURNING id', [name, gid, req.user.id]);
   if (!r.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut renommer le groupe' });
   await notifyGroup(gid);
@@ -717,6 +718,59 @@ app.post('/api/admin/sound', ...admin, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+/* ---------- Réglages de la modération (Admin > Mots) ---------- */
+const MOD_LEVELS = ['souple', 'normal', 'strict'];
+const MOD_WORD_LEVELS = ['grave', 'insulte', 'vulgaire'];
+
+async function loadModeration() { // recharge le niveau et les mots perso depuis la base
+  const lv = (await pool.query("SELECT value FROM settings WHERE key='mod_level'")).rows[0];
+  const rows = (await pool.query('SELECT word, kind, level FROM mod_words')).rows;
+  mod.configure({
+    level: lv ? lv.value : process.env.MODERATION_LEVEL || 'normal',
+    ban: rows.filter((w) => w.kind === 'ban').map((w) => ({ word: w.word, level: w.level })),
+    allow: rows.filter((w) => w.kind === 'allow').map((w) => w.word)
+  });
+}
+
+app.get('/api/admin/moderation', ...admin, wrap(async (req, res) => {
+  const words = await pool.query('SELECT word, kind, level FROM mod_words ORDER BY kind, word');
+  res.json({ level: mod.getLevel(), words: words.rows, stats: mod.stats() });
+}));
+
+app.post('/api/admin/moderation/level', ...admin, wrap(async (req, res) => {
+  const level = (req.body || {}).level;
+  if (!MOD_LEVELS.includes(level)) return res.status(400).json({ error: 'Niveau inconnu' });
+  await pool.query("INSERT INTO settings(key, value) VALUES('mod_level', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [level]);
+  await loadModeration();
+  scanDecks().catch((e) => console.error(e));
+  res.json({ ok: true, level });
+}));
+
+app.post('/api/admin/moderation/words', ...admin, wrap(async (req, res) => {
+  const word = String((req.body || {}).word || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const kind = req.body.kind === 'allow' ? 'allow' : 'ban';
+  const level = MOD_WORD_LEVELS.includes(req.body.level) ? req.body.level : 'insulte';
+  if (!/^[\p{L}][\p{L} ]{1,38}[\p{L}*]$/u.test(word)) return res.status(400).json({ error: 'Mot invalide (2 à 40 lettres ; * à la fin = tous les mots qui commencent ainsi)' });
+  if (kind === 'allow' && word.includes(' ')) return res.status(400).json({ error: 'Un mot autorisé doit être un seul mot' });
+  await pool.query(
+    `INSERT INTO mod_words(word, kind, level) VALUES($1,$2,$3)
+     ON CONFLICT (word) DO UPDATE SET kind=EXCLUDED.kind, level=EXCLUDED.level`, [word, kind, level]);
+  await loadModeration();
+  if (kind === 'ban') scanDecks().catch((e) => console.error(e));
+  res.json({ ok: true });
+}));
+
+app.delete('/api/admin/moderation/words', ...admin, wrap(async (req, res) => {
+  await pool.query('DELETE FROM mod_words WHERE word=$1', [String(req.query.word || '')]);
+  await loadModeration();
+  res.json({ ok: true });
+}));
+
+app.post('/api/admin/moderation/test', ...admin, wrap(async (req, res) => { // « que se passerait-il avec ce texte ? »
+  const text = String((req.body || {}).text || '').slice(0, 2000);
+  res.json({ chat: mod.analyze(text, 'chat'), deck: mod.analyze(text, 'deck'), pseudo: mod.analyze(text, 'pseudo'), links: mod.countLinks(text) });
+}));
+
 /* Analyse automatique des séries déjà publiées (langage interdit / trop de liens) : les séries fautives sont masquées. */
 async function scanDecks() {
   const r = await pool.query(
@@ -724,7 +778,7 @@ async function scanDecks() {
      FROM decks d WHERE d.published AND NOT d.hidden`);
   let hidden = 0;
   for (const d of r.rows) {
-    if (mod.badWords(d.txt) || mod.countLinks(d.txt) > 3) {
+    if (mod.badWords(d.txt, 'deck') || mod.countLinks(d.txt) > 3) {
       await pool.query('UPDATE decks SET hidden=true WHERE id=$1', [d.id]);
       await pool.query("INSERT INTO mod_log(user_id, kind, detail) VALUES($1,'analyse_serie',$2)", [d.owner_id, d.txt.slice(0, 150)]);
       hidden++;
@@ -790,7 +844,7 @@ async function gate(socket, body) {
   if (c.ok) return true;
   let reason = c.reason;
   if (c.strike) {
-    const st = await strike(socket.user.id, c.kind, body);
+    const st = await strike(socket.user.id, c.kind, body, c.weight || 1);
     if (st === 'banned') reason += ' Ton compte a été banni.';
     else if (st === 'muted') reason += ' Tu es mis en sourdine.';
   }
@@ -906,6 +960,7 @@ async function ensureAdmin() {
 }
 
 init()
+  .then(loadModeration)
   .then(ensureAdmin)
   .then(() => scanDecks().catch((e) => console.error('analyse des séries :', e.message)))
   .then(() => server.listen(PORT, () => console.log('Sigma Chat sur le port ' + PORT)))
