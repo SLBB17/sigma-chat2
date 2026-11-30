@@ -21,6 +21,16 @@ services:
         sync: false
       - key: ALLOWED_WORDS
         sync: false
+      - key: S3_ENDPOINT
+        sync: false
+      - key: S3_BUCKET
+        sync: false
+      - key: S3_ACCESS_KEY_ID
+        sync: false
+      - key: S3_SECRET_ACCESS_KEY
+        sync: false
+      - key: S3_PUBLIC_URL
+        sync: false
       - key: MODERATION_LEVEL
         value: normal
       - key: POINTS_DAILY_CAP
