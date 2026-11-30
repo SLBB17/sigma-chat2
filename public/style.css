@@ -250,3 +250,6 @@ p.pts { margin-bottom: 1rem; }
 textarea { width: 100%; min-height: 80px; padding: .7rem 1rem; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; color: var(--text); font: inherit; resize: vertical; margin: .5rem 0; }
 select { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; color: var(--text); font: inherit; padding: .5rem .7rem; }
 .inline { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+
+/* ===== Admin > Mots ===== */
+.inline-seg { margin: .5rem 0; }
