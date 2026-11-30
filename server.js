@@ -7,6 +7,8 @@ const { pool, init } = require('./db');
 const mod = require('./moderation');
 const cos = require('./cosmetics');
 const trophies = require('./trophies');
+const s3 = require('./s3');
+const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const JWT_SECRET = process.env.JWT_SECRET || 'secret-local-a-changer';
@@ -162,6 +164,7 @@ app.get('/api/me', auth, wrap(async (req, res) => {
 
 app.delete('/api/me', auth, wrap(async (req, res) => {
   await releaseGroups(req.user.id);
+  await deleteUserVideos(req.user.id);
   await pool.query('DELETE FROM users WHERE id=$1', [req.user.id]); // libère le pseudo
   res.json({ ok: true });
 }));
@@ -171,7 +174,7 @@ app.get('/api/users/search', auth, wrap(async (req, res) => {
   const q = like(req.query.q).toLowerCase();
   if (q.length < 2) return res.json([]);
   const r = await pool.query(
-    'SELECT id, username, eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE username_lower LIKE $1 AND id<>$2 ORDER BY username_lower LIMIT 10',
+    'SELECT id, username, eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE username_lower LIKE $1 AND id<>$2 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.blocker_id=users.id AND b.blocked_id=$2) OR (b.blocker_id=$2 AND b.blocked_id=users.id)) ORDER BY username_lower LIMIT 10',
     [q + '%', req.user.id]
   );
   res.json(r.rows);
@@ -181,10 +184,42 @@ app.post('/api/contacts', auth, wrap(async (req, res) => {
   const id = parseInt(req.body.userId, 10);
   if (!id || id === req.user.id) return res.status(400).json({ error: 'Contact invalide' });
   await pool.query(
-    'INSERT INTO contacts(user_id, contact_id) SELECT $1, id FROM users WHERE id=$2 ON CONFLICT DO NOTHING',
+    'INSERT INTO contacts(user_id, contact_id) SELECT $1, id FROM users WHERE id=$2 AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=users.id AND b.blocked_id=$1) ON CONFLICT DO NOTHING',
     [req.user.id, id]
   );
   checkSoon(req.user.id);
+  res.json({ ok: true });
+}));
+
+/* ---------- Contacts bloqués ----------
+   Bloquer quelqu'un : tu ne vois plus ses messages (privés ni dans les groupes), il disparaît de tes recherches et de tes discussions,
+   et il ne reçoit aucun avertissement : ses messages lui semblent envoyés mais ne te sont jamais livrés (même après un déblocage).
+   Les administrateurs ne peuvent pas être bloqués. */
+const isBlockedBy = async (blockerId, userId) =>
+  (await pool.query('SELECT 1 FROM blocks WHERE blocker_id=$1 AND blocked_id=$2', [blockerId, userId])).rows.length > 0;
+
+app.get('/api/blocks', auth, wrap(async (req, res) => {
+  const r = await pool.query(
+    `SELECT u.id, u.username, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM blocks b
+     JOIN users u ON u.id=b.blocked_id WHERE b.blocker_id=$1 ORDER BY b.created_at DESC`, [req.user.id]);
+  res.json(r.rows);
+}));
+
+app.post('/api/blocks', auth, wrap(async (req, res) => {
+  const id = parseInt((req.body || {}).userId, 10);
+  if (!id || id === req.user.id) return res.status(400).json({ error: 'Action impossible' });
+  const t = (await pool.query('SELECT is_admin FROM users WHERE id=$1', [id])).rows[0];
+  if (!t) return res.status(404).json({ error: 'Utilisateur introuvable' });
+  if (t.is_admin) return res.status(400).json({ error: 'Tu ne peux pas bloquer un administrateur.' });
+  await pool.query('INSERT INTO blocks(blocker_id, blocked_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [req.user.id, id]);
+  await pool.query('DELETE FROM contacts WHERE user_id=$1 AND contact_id=$2', [req.user.id, id]);
+  io.to('u:' + req.user.id).emit('refresh', {});
+  res.json({ ok: true });
+}));
+
+app.delete('/api/blocks/:id', auth, wrap(async (req, res) => {
+  await pool.query('DELETE FROM blocks WHERE blocker_id=$1 AND blocked_id=$2', [req.user.id, parseInt(req.params.id, 10)]);
+  io.to('u:' + req.user.id).emit('refresh', {});
   res.json({ ok: true });
 }));
 
@@ -196,21 +231,22 @@ const GMSG_SELECT = `SELECT gm.id, gm.group_id, gm.sender_id, gm.body, gm.create
 app.get('/api/conversations', auth, wrap(async (req, res) => {
   const users = await pool.query(
     `SELECT u.id, u.username, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame,
-      (SELECT body FROM messages m WHERE (m.sender_id=$1 AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=$1) ORDER BY m.id DESC LIMIT 1) AS last_body,
-      (SELECT created_at FROM messages m WHERE (m.sender_id=$1 AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=$1) ORDER BY m.id DESC LIMIT 1) AS last_at,
-      (SELECT COUNT(*) FROM messages m WHERE m.sender_id=u.id AND m.receiver_id=$1 AND NOT m.is_read)::int AS unread
+      (SELECT body FROM messages m WHERE ((m.sender_id=$1 AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=$1)) AND NOT (m.receiver_id=$1 AND m.hidden_for_receiver) ORDER BY m.id DESC LIMIT 1) AS last_body,
+      (SELECT created_at FROM messages m WHERE ((m.sender_id=$1 AND m.receiver_id=u.id) OR (m.sender_id=u.id AND m.receiver_id=$1)) AND NOT (m.receiver_id=$1 AND m.hidden_for_receiver) ORDER BY m.id DESC LIMIT 1) AS last_at,
+      (SELECT COUNT(*) FROM messages m WHERE m.sender_id=u.id AND m.receiver_id=$1 AND NOT m.is_read AND NOT m.hidden_for_receiver)::int AS unread
      FROM users u
      WHERE u.id IN (
        SELECT contact_id FROM contacts WHERE user_id=$1
-       UNION SELECT sender_id FROM messages WHERE receiver_id=$1
-       UNION SELECT receiver_id FROM messages WHERE sender_id=$1)`,
+       UNION SELECT sender_id FROM messages WHERE receiver_id=$1 AND NOT hidden_for_receiver
+       UNION SELECT receiver_id FROM messages WHERE sender_id=$1)
+     AND u.id NOT IN (SELECT blocked_id FROM blocks WHERE blocker_id=$1)`,
     [req.user.id]
   );
   const groups = await pool.query(
     `SELECT g.id, g.name,
-      (SELECT body FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id ORDER BY gm.id DESC LIMIT 1) AS last_body,
-      COALESCE((SELECT created_at FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id ORDER BY gm.id DESC LIMIT 1), mem.joined_at) AS last_at,
-      (SELECT COUNT(*) FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > GREATEST(mem.last_read_id, mem.from_id) AND gm.sender_id<>$1)::int AS unread,
+      (SELECT body FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=$1 AND bl.blocked_id=gm.sender_id) ORDER BY gm.id DESC LIMIT 1) AS last_body,
+      COALESCE((SELECT created_at FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=$1 AND bl.blocked_id=gm.sender_id) ORDER BY gm.id DESC LIMIT 1), mem.joined_at) AS last_at,
+      (SELECT COUNT(*) FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > GREATEST(mem.last_read_id, mem.from_id) AND gm.sender_id<>$1 AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=$1 AND bl.blocked_id=gm.sender_id))::int AS unread,
       (SELECT COUNT(*) FROM chat_group_members x WHERE x.group_id=g.id)::int AS members
      FROM chat_groups g JOIN chat_group_members mem ON mem.group_id=g.id AND mem.user_id=$1`,
     [req.user.id]
@@ -225,9 +261,10 @@ app.get('/api/messages/:id', auth, wrap(async (req, res) => {
   const other = parseInt(req.params.id, 10);
   const u = await pool.query('SELECT id, username, eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE id=$1', [other]);
   if (!u.rows[0]) return res.status(404).json({ error: 'Utilisateur introuvable' });
+  if (await isBlockedBy(req.user.id, other)) return res.status(403).json({ error: 'Contact bloqué' });
   const r = await pool.query(
     `SELECT * FROM (${MSG_SELECT}
-      WHERE (m.sender_id=$1 AND m.receiver_id=$2) OR (m.sender_id=$2 AND m.receiver_id=$1)
+      WHERE ((m.sender_id=$1 AND m.receiver_id=$2) OR (m.sender_id=$2 AND m.receiver_id=$1)) AND NOT (m.receiver_id=$1 AND m.hidden_for_receiver)
       ORDER BY m.id DESC LIMIT 100) t ORDER BY id`,
     [req.user.id, other]
   );
@@ -357,6 +394,8 @@ async function getStats(userId) {
       (SELECT COUNT(*) FROM contacts c WHERE c.user_id=u.id)::int AS contacts,
       (SELECT COUNT(*) FROM user_cosmetics x WHERE x.user_id=u.id)::int AS owned,
       (SELECT COUNT(*) FROM study_log sl WHERE sl.user_id=u.id)::int AS studied,
+      (SELECT COUNT(*) FROM videos v WHERE v.owner_id=u.id AND v.status='published')::int AS videos,
+      COALESCE((SELECT SUM(v.views) FROM videos v WHERE v.owner_id=u.id AND v.status='published'), 0)::int AS video_views,
       GREATEST(0, (CURRENT_DATE - u.created_at::date))::int AS days,
       ((u.eq_name IS NOT NULL) OR (u.eq_bubble IS NOT NULL) OR (u.eq_badge IS NOT NULL) OR (u.eq_frame IS NOT NULL)) AS equipped
      FROM users u WHERE u.id=$1`, [userId]);
@@ -458,6 +497,12 @@ async function notifyGroup(gid, extraIds = []) {
   const rooms = [...new Set([...m.rows.map((r) => r.user_id), ...extraIds])].map((id) => 'u:' + id);
   if (rooms.length) io.to(rooms).emit('refresh', { group_id: gid });
 }
+async function groupAudience(gid, senderId) { // membres qui doivent recevoir : tous, sauf ceux qui ont bloqué l'expéditeur
+  const r = await pool.query(
+    `SELECT m.user_id FROM chat_group_members m WHERE m.group_id=$1
+     AND (m.user_id=$2 OR NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=m.user_id AND b.blocked_id=$2))`, [gid, senderId]);
+  return r.rows.map((x) => 'u:' + x.user_id);
+}
 async function releaseGroups(userId) { // un groupe ne reste jamais sans propriétaire
   const owned = await pool.query('SELECT id FROM chat_groups WHERE owner_id=$1', [userId]);
   for (const g of owned.rows) {
@@ -484,7 +529,7 @@ app.post('/api/groups', auth, wrap(async (req, res) => {
     const gid = g.rows[0].id;
     await client.query('INSERT INTO chat_group_members(group_id, user_id) VALUES($1,$2)', [gid, req.user.id]);
     if (ids.length) await client.query(
-      'INSERT INTO chat_group_members(group_id, user_id) SELECT $1, id FROM users WHERE id = ANY($2::int[]) AND NOT banned ON CONFLICT DO NOTHING', [gid, ids]);
+      'INSERT INTO chat_group_members(group_id, user_id) SELECT $1, id FROM users WHERE id = ANY($2::int[]) AND NOT banned AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=users.id AND b.blocked_id=$3) ON CONFLICT DO NOTHING', [gid, ids, req.user.id]);
     return gid;
   });
   await notifyGroup(id);
@@ -501,8 +546,10 @@ app.get('/api/groups/:id', auth, wrap(async (req, res) => {
     `SELECT u.id, u.username, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM chat_group_members m
      JOIN users u ON u.id=m.user_id WHERE m.group_id=$1 ORDER BY m.joined_at`, [gid]);
   const msgs = await pool.query(
-    `SELECT * FROM (${GMSG_SELECT} WHERE gm.group_id=$1 AND gm.id > $2 ORDER BY gm.id DESC LIMIT 100) t ORDER BY id`,
-    [gid, me.rows[0].from_id]);
+    `SELECT * FROM (${GMSG_SELECT} WHERE gm.group_id=$1 AND gm.id > $2
+      AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=$3 AND b.blocked_id=gm.sender_id)
+      ORDER BY gm.id DESC LIMIT 100) t ORDER BY id`,
+    [gid, me.rows[0].from_id, req.user.id]);
   await markGroupRead(gid, req.user.id);
   res.json({ group: g, members: members.rows, messages: msgs.rows });
 }));
@@ -533,7 +580,7 @@ app.post('/api/groups/:id/members', auth, wrap(async (req, res) => {
   const r = await pool.query(
     `INSERT INTO chat_group_members(group_id, user_id, from_id, last_read_id)
      SELECT $1, u.id, COALESCE((SELECT MAX(id) FROM chat_group_messages WHERE group_id=$1), 0), COALESCE((SELECT MAX(id) FROM chat_group_messages WHERE group_id=$1), 0)
-     FROM users u WHERE u.id=$2 AND NOT u.banned ON CONFLICT DO NOTHING RETURNING user_id`, [gid, uid]);
+     FROM users u WHERE u.id=$2 AND NOT u.banned AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=u.id AND b.blocked_id=$3) ON CONFLICT DO NOTHING RETURNING user_id`, [gid, uid, req.user.id]);
   if (!r.rows[0]) return res.status(400).json({ error: 'Impossible d\'ajouter ce membre' });
   await notifyGroup(gid);
   res.json({ ok: true });
@@ -564,6 +611,181 @@ app.delete('/api/groups/:id', auth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
+/* ---------- Vidéos (Shorts et vidéos longues) ----------
+   Les fichiers vont directement du navigateur vers le stockage S3 (voir s3.js). Ici : lien d'envoi, vérification, publication, modération. */
+const numEnv = (name, def) => { const n = Number(process.env[name]); return n > 0 ? n : def; };
+const VID = {
+  shortMaxSec: 60,
+  shortMaxMb: numEnv('VIDEO_SHORT_MAX_MB', 60),
+  longMaxMb: numEnv('VIDEO_LONG_MAX_MB', 500),
+  longMaxMin: numEnv('VIDEO_LONG_MAX_MIN', 30),
+  quotaMb: numEnv('VIDEO_USER_QUOTA_MB', 2000),
+  dailyLimit: numEnv('VIDEO_DAILY_LIMIT', 5),
+  review: process.env.VIDEO_REVIEW !== 'off' // validation par un admin avant publication (sauf comptes de confiance)
+};
+const VIDEO_MIMES = { 'video/mp4': 'mp4', 'video/webm': 'webm', 'video/quicktime': 'mov' };
+const MB = 1024 * 1024;
+const viewSeen = new Map(); // anti-gonflage des vues : une vue par personne et par vidéo et par heure
+
+async function removeObjects(keys) { // suppression des fichiers dans le stockage (sans bloquer si ça échoue)
+  if (!s3.configured()) return;
+  await Promise.all(keys.map((k) => s3.remove(k).catch((e) => console.error('suppression fichier :', e.message))));
+}
+async function deleteVideos(where, params) { // supprime fichiers + lignes
+  const r = await pool.query('SELECT object_key FROM videos WHERE ' + where, params);
+  await removeObjects(r.rows.map((x) => x.object_key));
+  await pool.query('DELETE FROM videos WHERE ' + where, params);
+}
+const deleteUserVideos = (userId) => deleteVideos('owner_id=$1', [userId]).catch((e) => console.error(e));
+
+setInterval(() => { // nettoyage des envois jamais terminés
+  deleteVideos("status='uploading' AND created_at < now() - interval '3 hours'", []).catch(() => {});
+}, 3600000).unref();
+
+const VIDEO_SELECT = `SELECT v.id, v.owner_id, v.kind, v.title, v.description, v.duration, v.views, v.status, v.object_key, v.created_at,
+  u.username AS author, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame,
+  (SELECT COUNT(*) FROM video_likes l WHERE l.video_id=v.id)::int AS likes,
+  EXISTS (SELECT 1 FROM video_likes l WHERE l.video_id=v.id AND l.user_id=$1) AS liked
+  FROM videos v JOIN users u ON u.id=v.owner_id`;
+const shapeVideo = (v) => { const { object_key, ...rest } = v; return { ...rest, url: s3.publicUrl(object_key) }; };
+
+app.get('/api/videos/config', auth, (req, res) => res.json({
+  enabled: s3.configured(), shortMaxSec: VID.shortMaxSec, shortMaxMb: VID.shortMaxMb, longMaxMb: VID.longMaxMb,
+  longMaxMin: VID.longMaxMin, dailyLimit: VID.dailyLimit, review: VID.review
+}));
+
+app.post('/api/videos/upload-url', auth, wrap(async (req, res) => {
+  if (!s3.configured()) return res.status(503).json({ error: 'Les vidéos ne sont pas activées sur ce site.' });
+  if (req.user.muted) return res.status(400).json({ error: 'Tu es en sourdine : tu ne peux pas publier pour le moment.' });
+  const kind = req.body.kind === 'long' ? 'long' : 'short';
+  const mime = String(req.body.contentType || '').toLowerCase();
+  const ext = VIDEO_MIMES[mime];
+  if (!ext) return res.status(400).json({ error: 'Format non accepté (MP4, WebM ou MOV).' });
+  const size = Number(req.body.size) || 0;
+  const maxMb = kind === 'short' ? VID.shortMaxMb : VID.longMaxMb;
+  if (size <= 0 || size > maxMb * MB) return res.status(400).json({ error: 'Fichier trop lourd (maximum ' + maxMb + ' Mo pour ce type de vidéo).' });
+  if (!req.user.is_admin) {
+    const day = await pool.query("SELECT COUNT(*)::int AS n FROM videos WHERE owner_id=$1 AND created_at > now() - interval '1 day'", [req.user.id]);
+    if (day.rows[0].n >= VID.dailyLimit) return res.status(400).json({ error: 'Limite atteinte : ' + VID.dailyLimit + ' vidéos par jour.' });
+    const used = await pool.query("SELECT COALESCE(SUM(size), 0)::bigint AS s FROM videos WHERE owner_id=$1 AND status<>'uploading'", [req.user.id]);
+    if (Number(used.rows[0].s) + size > VID.quotaMb * MB) return res.status(400).json({ error: 'Espace de stockage plein (' + VID.quotaMb + ' Mo par personne). Supprime d\'anciennes vidéos.' });
+  }
+  const key = `videos/${req.user.id}/${crypto.randomUUID()}.${ext}`;
+  const r = await pool.query(
+    "INSERT INTO videos(owner_id, kind, object_key, mime, size, status) VALUES($1,$2,$3,$4,$5,'uploading') RETURNING id",
+    [req.user.id, kind, key, mime, size]);
+  res.json({ id: r.rows[0].id, uploadUrl: s3.presignPut(key), contentType: mime });
+}));
+
+app.post('/api/videos/:id/complete', auth, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const v = (await pool.query("SELECT * FROM videos WHERE id=$1 AND owner_id=$2 AND status='uploading'", [id, req.user.id])).rows[0];
+  if (!v) return res.status(404).json({ error: 'Envoi introuvable ou déjà terminé' });
+  if (req.body.certified !== true) return res.status(400).json({ error: 'Coche la case de certification.' });
+  const title = String(req.body.title || '').trim().slice(0, 100);
+  const description = String(req.body.description || '').trim().slice(0, 500);
+  const duration = Math.round(Number(req.body.duration) || 0);
+  if (!title) return res.status(400).json({ error: 'Donne un titre à ta vidéo' });
+  if (!req.user.is_admin) {
+    const text = title + ' ' + description;
+    if (mod.badWords(text, 'deck') || mod.countLinks(text) > 3) return res.status(400).json({ error: 'Le titre ou la description contient un langage interdit ou trop de liens.' });
+  }
+  if (v.kind === 'short' && (duration < 1 || duration > VID.shortMaxSec)) return res.status(400).json({ error: 'Un short dure ' + VID.shortMaxSec + ' secondes maximum.' });
+  if (v.kind === 'long' && (duration < 1 || duration > VID.longMaxMin * 60)) return res.status(400).json({ error: 'Une vidéo longue dure ' + VID.longMaxMin + ' minutes maximum.' });
+  const info = await s3.head(v.object_key);
+  if (!info || info.size <= 0) return res.status(400).json({ error: 'Le fichier n\'est pas arrivé : recommence l\'envoi.' });
+  const maxMb = v.kind === 'short' ? VID.shortMaxMb : VID.longMaxMb;
+  if (info.size > maxMb * MB) {
+    await deleteVideos('id=$1', [id]);
+    return res.status(400).json({ error: 'Fichier trop lourd (maximum ' + maxMb + ' Mo).' });
+  }
+  // Validation : un admin, ou une personne de confiance (3 vidéos déjà publiées et aucun avertissement), publie directement
+  let trusted = req.user.is_admin || !VID.review;
+  if (!trusted) {
+    const t = (await pool.query(
+      "SELECT (SELECT COUNT(*) FROM videos WHERE owner_id=$1 AND status='published')::int AS n, (SELECT strikes FROM users WHERE id=$1) AS strikes", [req.user.id])).rows[0];
+    trusted = t.n >= 3 && t.strikes === 0;
+  }
+  const status = trusted ? 'published' : 'pending';
+  await pool.query('UPDATE videos SET title=$1, description=$2, duration=$3, size=$4, status=$5 WHERE id=$6', [title, description, duration, info.size, status, id]);
+  if (status === 'published') checkSoon(req.user.id);
+  res.json({ status });
+}));
+
+app.get('/api/videos', auth, wrap(async (req, res) => {
+  const kind = req.query.kind === 'long' ? 'long' : 'short';
+  const limit = kind === 'short' ? 8 : 12;
+  const before = parseInt(req.query.before, 10) || 2147483647;
+  const r = await pool.query(
+    `${VIDEO_SELECT} WHERE v.status='published' AND v.kind=$2 AND v.id < $3
+     AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=$1 AND b.blocked_id=v.owner_id)
+     ORDER BY v.id DESC LIMIT ${limit + 1}`, [req.user.id, kind, before]);
+  const more = r.rows.length > limit;
+  res.json({ videos: r.rows.slice(0, limit).map(shapeVideo), more });
+}));
+
+app.get('/api/videos/mine', auth, wrap(async (req, res) => {
+  const r = await pool.query(`${VIDEO_SELECT} WHERE v.owner_id=$1 AND v.status<>'uploading' ORDER BY v.id DESC LIMIT 100`, [req.user.id]);
+  res.json(r.rows.map(shapeVideo));
+}));
+
+app.post('/api/videos/:id/view', auth, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const k = req.user.id + ':' + id;
+  if (Date.now() - (viewSeen.get(k) || 0) > 3600000) {
+    viewSeen.set(k, Date.now());
+    if (viewSeen.size > 50000) viewSeen.clear();
+    await pool.query("UPDATE videos SET views = views + 1 WHERE id=$1 AND status='published'", [id]);
+  }
+  res.json({ ok: true });
+}));
+
+app.post('/api/videos/:id/like', auth, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const v = (await pool.query("SELECT 1 FROM videos WHERE id=$1 AND status='published'", [id])).rows[0];
+  if (!v) return res.status(404).json({ error: 'Vidéo introuvable' });
+  const del = await pool.query('DELETE FROM video_likes WHERE video_id=$1 AND user_id=$2 RETURNING 1', [id, req.user.id]);
+  if (!del.rows[0]) await pool.query('INSERT INTO video_likes(video_id, user_id) VALUES($1,$2) ON CONFLICT DO NOTHING', [id, req.user.id]);
+  const n = await pool.query('SELECT COUNT(*)::int AS n FROM video_likes WHERE video_id=$1', [id]);
+  res.json({ liked: !del.rows[0], likes: n.rows[0].n });
+}));
+
+app.delete('/api/videos/:id', auth, wrap(async (req, res) => {
+  await deleteVideos('id=$1 AND owner_id=$2', [parseInt(req.params.id, 10), req.user.id]);
+  res.json({ ok: true });
+}));
+
+app.get('/api/admin/videos', ...admin, wrap(async (req, res) => {
+  const r = await pool.query(
+    `SELECT v.id, v.owner_id, v.kind, v.title, v.description, v.duration, v.size, v.views, v.status, v.object_key, v.created_at,
+      u.username AS author, 0 AS likes, false AS liked,
+      (SELECT COUNT(*) FROM reports r WHERE r.type='video' AND r.target_id=v.id AND r.status='open')::int AS reports
+     FROM videos v JOIN users u ON u.id=v.owner_id WHERE v.status<>'uploading'
+     ORDER BY (v.status='pending') DESC, reports DESC, v.id DESC LIMIT 60`);
+  res.json(r.rows.map(shapeVideo));
+}));
+
+app.post('/api/admin/videos/:id/approve', ...admin, wrap(async (req, res) => {
+  const r = await pool.query("UPDATE videos SET status='published' WHERE id=$1 AND status IN ('pending','hidden') RETURNING owner_id", [parseInt(req.params.id, 10)]);
+  if (r.rows[0]) checkSoon(r.rows[0].owner_id);
+  res.json({ ok: true });
+}));
+
+app.post('/api/admin/videos/:id/hide', ...admin, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const hide = !!req.body.hidden;
+  await pool.query('UPDATE videos SET status=$1 WHERE id=$2 AND status IN (\'published\',\'hidden\')', [hide ? 'hidden' : 'published', id]);
+  if (!hide) await pool.query("UPDATE reports SET status='dismissed' WHERE type='video' AND target_id=$1 AND status='open'", [id]);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/admin/videos/:id', ...admin, wrap(async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  await deleteVideos('id=$1', [id]);
+  await pool.query("UPDATE reports SET status='resolved' WHERE type='video' AND target_id=$1", [id]);
+  res.json({ ok: true });
+}));
+
 /* ---------- Signalements ---------- */
 app.post('/api/reports', auth, wrap(async (req, res) => {
   const { type } = req.body || {};
@@ -574,6 +796,11 @@ app.post('/api/reports', auth, wrap(async (req, res) => {
     const m = await pool.query('SELECT sender_id, body FROM messages WHERE id=$1 AND receiver_id=$2', [tid, req.user.id]);
     if (!m.rows[0]) return res.status(404).json({ error: 'Message introuvable' });
     targetUser = m.rows[0].sender_id; snippet = m.rows[0].body.slice(0, 300);
+  } else if (type === 'video') {
+    const d = await pool.query("SELECT owner_id, title FROM videos WHERE id=$1 AND status='published'", [tid]);
+    if (!d.rows[0]) return res.status(404).json({ error: 'Vidéo introuvable' });
+    if (d.rows[0].owner_id === req.user.id) return res.status(400).json({ error: 'Tu ne peux pas signaler ta propre vidéo' });
+    targetUser = d.rows[0].owner_id; snippet = 'Vidéo : ' + d.rows[0].title;
   } else if (type === 'gmessage') {
     const m = await pool.query(
       `SELECT gm.sender_id, gm.body FROM chat_group_messages gm
@@ -590,6 +817,10 @@ app.post('/api/reports', auth, wrap(async (req, res) => {
   await pool.query(
     'INSERT INTO reports(reporter_id, type, target_id, target_user_id, snippet) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING',
     [req.user.id, type, tid, targetUser, snippet]);
+  if (type === 'video') { // 3 signalements différents = vidéo masquée automatiquement en attendant un admin
+    const c = await pool.query("SELECT COUNT(*)::int AS n FROM reports WHERE type='video' AND target_id=$1 AND status='open'", [tid]);
+    if (c.rows[0].n >= 3) await pool.query("UPDATE videos SET status='hidden' WHERE id=$1 AND status='published'", [tid]);
+  }
   if (type === 'deck') { // 3 signalements différents = série masquée automatiquement en attendant un admin
     const c = await pool.query("SELECT COUNT(*)::int AS n FROM reports WHERE type='deck' AND target_id=$1 AND status='open'", [tid]);
     if (c.rows[0].n >= 3) await pool.query('UPDATE decks SET hidden=true WHERE id=$1', [tid]);
@@ -604,7 +835,8 @@ app.get('/api/admin/stats', ...admin, wrap(async (req, res) => {
   const r = await pool.query(`SELECT
     (SELECT COUNT(*) FROM users)::int AS users, (SELECT COUNT(*) FROM messages)::int AS messages,
     (SELECT COUNT(*) FROM decks)::int AS decks, (SELECT COUNT(*) FROM reports WHERE status='open')::int AS reports,
-    (SELECT COUNT(*) FROM users WHERE banned)::int AS banned`);
+    (SELECT COUNT(*) FROM users WHERE banned)::int AS banned,
+    (SELECT COUNT(*) FROM videos WHERE status='pending')::int AS pending_videos`);
   res.json(r.rows[0]);
 }));
 
@@ -637,7 +869,7 @@ app.post('/api/admin/users/:id/mute', ...admin, wrap(async (req, res) => {
 app.delete('/api/admin/users/:id', ...admin, wrap(async (req, res) => {
   const uid = parseInt(req.params.id, 10);
   const target = await pool.query('SELECT 1 FROM users WHERE id=$1 AND NOT is_admin', [uid]);
-  if (target.rows[0]) await releaseGroups(uid);
+  if (target.rows[0]) { await releaseGroups(uid); await deleteUserVideos(uid); }
   const r = await pool.query('DELETE FROM users WHERE id=$1 AND NOT is_admin RETURNING id', [uid]); // libère le pseudo
   if (!r.rows[0]) return res.status(400).json({ error: 'Action impossible' });
   res.json({ ok: true });
@@ -658,11 +890,15 @@ app.post('/api/admin/reports/:id/resolve', ...admin, wrap(async (req, res) => {
   if (action === 'delete_deck' && rep.type === 'deck') {
     await pool.query('DELETE FROM decks WHERE id=$1', [rep.target_id]);
     await pool.query("UPDATE reports SET status='resolved' WHERE type='deck' AND target_id=$1", [rep.target_id]);
+  } else if (action === 'delete_video' && rep.type === 'video') {
+    await deleteVideos('id=$1', [rep.target_id]);
+    await pool.query("UPDATE reports SET status='resolved' WHERE type='video' AND target_id=$1", [rep.target_id]);
   } else if (action === 'ban') {
     await pool.query('UPDATE users SET banned=true WHERE id=$1 AND NOT is_admin', [rep.target_user_id]);
     await pool.query("UPDATE reports SET status='resolved' WHERE target_user_id=$1 AND status='open'", [rep.target_user_id]);
   } else if (action === 'dismiss') {
     if (rep.type === 'deck') await pool.query('UPDATE decks SET hidden=false WHERE id=$1', [rep.target_id]);
+    if (rep.type === 'video') await pool.query("UPDATE videos SET status='published' WHERE id=$1 AND status='hidden'", [rep.target_id]);
     await pool.query("UPDATE reports SET status='dismissed' WHERE type=$1 AND target_id=$2 AND status='open'", [rep.type, rep.target_id]);
   } else return res.status(400).json({ error: 'Action inconnue' });
   res.json({ ok: true });
@@ -881,12 +1117,16 @@ io.on('connection', (socket) => {
       to = parseInt(to, 10);
       if (!body || !to || to === socket.user.id) return;
       if (!(await gate(socket, body))) return;
+      // Si le destinataire a bloqué l'expéditeur : le message est enregistré (l'expéditeur le voit) mais jamais livré
       const ins = await pool.query(
-        'INSERT INTO messages(sender_id, receiver_id, body) SELECT $1, id, $3 FROM users WHERE id=$2 RETURNING id',
+        `INSERT INTO messages(sender_id, receiver_id, body, hidden_for_receiver)
+         SELECT $1, id, $3, EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=$2 AND b.blocked_id=$1) FROM users WHERE id=$2
+         RETURNING id, hidden_for_receiver`,
         [socket.user.id, to, body]);
       if (!ins.rows[0]) return;
       const msg = (await pool.query(MSG_SELECT + ' WHERE m.id=$1', [ins.rows[0].id])).rows[0];
-      io.to('u:' + to).to('u:' + socket.user.id).emit('message', msg);
+      if (ins.rows[0].hidden_for_receiver) io.to('u:' + socket.user.id).emit('message', msg);
+      else io.to('u:' + to).to('u:' + socket.user.id).emit('message', msg);
       await award(socket, body);
     } catch (e) { console.error(e); }
   });
@@ -907,11 +1147,11 @@ io.on('connection', (socket) => {
       const gid = parseInt(group_id, 10);
       if (gid) {
         if (!(await isMember(gid, socket.user.id))) return;
-        const members = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1', [gid]);
-        io.to(members.rows.map((m) => 'u:' + m.user_id)).emit('sound', { ...payload, group_id: gid });
+        io.to(await groupAudience(gid, socket.user.id)).emit('sound', { ...payload, group_id: gid });
       } else {
         const peer = parseInt(to, 10);
         if (!peer || peer === socket.user.id) return;
+        if (await isBlockedBy(peer, socket.user.id)) return; // bloqué : le son n'est jamais livré
         const talked = await pool.query(
           'SELECT 1 FROM messages WHERE (sender_id=$1 AND receiver_id=$2) OR (sender_id=$2 AND receiver_id=$1) LIMIT 1', [socket.user.id, peer]);
         if (!talked.rows[0]) return socket.emit('blocked', { reason: 'Échange d\'abord un message avec cette personne avant de lui envoyer un son.' });
@@ -932,8 +1172,7 @@ io.on('connection', (socket) => {
         [gid, socket.user.id, body]);
       if (!ins.rows[0]) return;
       const msg = (await pool.query(GMSG_SELECT + ' WHERE gm.id=$1', [ins.rows[0].id])).rows[0];
-      const members = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1', [gid]);
-      io.to(members.rows.map((m) => 'u:' + m.user_id)).emit('group_message', msg);
+      io.to(await groupAudience(gid, socket.user.id)).emit('group_message', msg);
       await award(socket, body);
     } catch (e) { console.error(e); }
   });
