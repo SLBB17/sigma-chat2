@@ -17,7 +17,7 @@ Les tables sont créées automatiquement au premier démarrage.
 1. Crée un nouveau dépôt (New repository), par exemple `sigma-chat`.
 2. Ajoute les fichiers en gardant EXACTEMENT cette arborescence :
    ```
-   package.json   server.js   db.js   moderation.js   badwords.js   cosmetics.js   trophies.js   render.yaml   .gitignore   README.md
+   package.json   server.js   db.js   moderation.js   badwords.js   cosmetics.js   trophies.js   s3.js   render.yaml   .gitignore   README.md
    public/index.html  public/style.css  public/app.js
    public/manifest.json  public/icon.svg  public/sw.js
    ```
@@ -99,6 +99,52 @@ Dans une discussion (privée ou de groupe), le bouton **🔊** à gauche du cham
 - **Admin > Annonces** contient aussi des boutons pour diffuser un son à toutes les personnes connectées.
 - Ajouter un son : ajoute une entrée dans `public/sounds.js` et son id dans `SOUND_IDS` en haut de `server.js`.
 - Le navigateur n'autorise le son qu'après un premier clic ou toucher sur la page, ce qui arrive naturellement à la connexion.
+
+### Contacts bloqués
+Dans une discussion privée, bouton **Bloquer** en haut ; dans un groupe, lien « Bloquer pseudo » sous chaque message reçu. La liste se gère dans **Profil > Contacts bloqués** (bouton Débloquer).
+- Une personne bloquée disparaît de tes discussions et de tes recherches, et ne peut plus t'ajouter à ses contacts ni à un groupe.
+- Ses messages ne te sont plus livrés : en privé comme dans les groupes (tu ne vois plus rien d'elle). Ses sons trolls non plus.
+- **Elle n'est pas prévenue** : ses messages privés lui semblent envoyés, mais ne te sont jamais livrés, même si tu la débloques plus tard.
+- Les administrateurs ne peuvent pas être bloqués. Pour un vrai problème (harcèlement, menaces), utilise « Signaler » en plus du blocage.
+
+### Faire connaître Sigma Chat
+- Le bouton **Inviter des amis** (Profil) partage le lien du site (menu de partage du téléphone, ou copie du lien sur ordinateur).
+- **Garder le site réveillé** : sur Render gratuit, le site s'endort après 15 min sans visite et le premier visiteur attend 30 à 60 s (beaucoup partent). Crée un moniteur gratuit sur uptimerobot.com qui appelle `https://ton-site.onrender.com/health` toutes les 5 minutes.
+- Les balises de partage (titre et description) sont dans `public/index.html`. Pour une belle image d'aperçu sur WhatsApp, Discord et Instagram, ajoute une image PNG 1200x630 dans `public/` et la balise `<meta property="og:image" content="https://ton-site.onrender.com/apercu.png">`.
+
+### Vidéos : Shorts et vidéos longues
+Onglet **Vidéos** : **Shorts** (défilement vertical, 60 secondes maximum, lecture automatique), **Vidéos** (longues, 30 minutes maximum, en grille avec lecteur) et **Mes vidéos**. Bouton **Publier** pour envoyer une vidéo ; likes, vues, signalement.
+
+**Pourquoi un stockage à part ?** Le disque de Render gratuit est effacé à chaque redémarrage et le serveur est petit : les vidéos sont donc envoyées *directement du navigateur vers un stockage compatible S3*, avec un lien signé valable 10 minutes. Le serveur ne reçoit jamais le fichier (il ne garde que le titre, la durée, etc. dans PostgreSQL). Sans configuration, l'onglet Vidéos affiche « bientôt » et rien d'autre ne change.
+
+**Mise en place avec Cloudflare R2** (le plus simple ; vérifie les conditions actuelles sur cloudflare.com : Cloudflare propose 10 Go gratuits par mois, des opérations gratuites jusqu'à un quota et aucun frais de sortie de données ; un moyen de paiement peut être demandé à l'activation) :
+1. Cloudflare > **R2** > crée un **bucket** (ex. `sigma-videos`).
+2. Dans le bucket > **Settings** > autorise l'accès public en lecture : soit l'adresse `r2.dev` fournie (pratique pour tester ; Cloudflare la réserve plutôt aux tests), soit ton propre domaine (conseillé en production). Note l'adresse publique.
+3. Même page > **CORS Policy** : autorise ton site à envoyer et lire les fichiers (le format exact peut varier selon l'interface) :
+   ```json
+   [{"AllowedOrigins": ["https://ton-site.onrender.com"], "AllowedMethods": ["GET", "PUT", "HEAD"], "AllowedHeaders": ["*"], "MaxAgeSeconds": 3600}]
+   ```
+4. R2 > **Manage API tokens** > crée un jeton avec la permission **Object Read & Write** limitée à ce bucket. Note l'**Access Key ID** et la **Secret Access Key**.
+5. Sur Render > **Environment**, ajoute :
+   | Clé | Valeur |
+   |---|---|
+   | `S3_ENDPOINT` | `https://<ID_DE_TON_COMPTE>.r2.cloudflarestorage.com` |
+   | `S3_BUCKET` | le nom du bucket |
+   | `S3_ACCESS_KEY_ID` | l'Access Key ID |
+   | `S3_SECRET_ACCESS_KEY` | la Secret Access Key |
+   | `S3_PUBLIC_URL` | l'adresse publique du bucket (sans `/` final) |
+6. Le service redémarre : l'onglet Vidéos est actif. Autres stockages S3 (Backblaze B2, AWS S3…) : mêmes variables, avec `S3_REGION` (et `S3_PATH_STYLE=false` pour AWS S3).
+
+**Limites** (modifiables avec des variables sur Render) : short 60 s et 60 Mo (`VIDEO_SHORT_MAX_MB`), vidéo longue 30 min (`VIDEO_LONG_MAX_MIN`) et 500 Mo (`VIDEO_LONG_MAX_MB`), 5 vidéos par jour (`VIDEO_DAILY_LIMIT`), 2 Go par personne (`VIDEO_USER_QUOTA_MB`). Formats : MP4, WebM, MOV. Les admins n'ont pas de limite de quota.
+
+**Modération des vidéos (important)** : aucun logiciel gratuit ne peut « regarder » une vidéo pour toi, donc :
+- **Validation avant publication** : les vidéos d'une personne sont d'abord *en attente* ; un admin les regarde dans **Admin > Vidéos** (Regarder, Approuver, Supprimer). Après 3 vidéos publiées sans aucun avertissement, la personne devient « de confiance » et publie directement. Les admins publient directement. `VIDEO_REVIEW=off` désactive la validation (déconseillé).
+- **Signalement** : bouton ⚑ sur les shorts et « Signaler » dans le lecteur. À 3 signalements de personnes différentes, la vidéo est masquée automatiquement jusqu'à décision d'un admin (Admin > Signalements ou Admin > Vidéos).
+- Le titre et la description passent par le dictionnaire de mots interdits. Chaque envoi demande de certifier avoir les droits sur la vidéo.
+- Supprimer une vidéo (ou un compte) supprime aussi le fichier du stockage. Une vidéo masquée reste accessible à qui connaît son adresse exacte (longue et aléatoire) : supprime-la pour qu'elle disparaisse vraiment.
+- Les vidéos de personnes que tu as bloquées n'apparaissent plus dans tes fils.
+- Tu es responsable de ce qui est hébergé sur ton site : retire rapidement tout contenu illégal, et ajoute des mentions légales et un moyen de te contacter.
+- Nouveaux trophées : Réalisateur, Créateur de contenu, Succès d'audience.
 
 ### Polices
 Titres en **Playfair Display** (élégance dorée) et texte en **Inter** (lisibilité maximale sur écran, accents français inclus), chargées depuis Google Fonts. Si le chargement échoue, le site utilise les polices du système sans rien casser. Pour les changer : modifie le lien Google Fonts dans `public/index.html` et les variables `--serif` et `--sans` au début de `public/style.css`.
