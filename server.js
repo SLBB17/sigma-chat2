@@ -48,6 +48,7 @@ async function auth(req, res, next) {
   }
 }
 const adminOnly = (req, res, next) => (req.user.is_admin ? next() : res.status(403).json({ error: 'Réservé aux administrateurs' }));
+const admin = [auth, adminOnly]; // à utiliser avec ...admin pour les routes réservées à l'admin
 
 /* Modération automatique : chaque infraction = 1 avertissement.
    3 avertissements = sourdine de 30 min, 6 = 60 min, 9 = bannissement automatique. Les admins sont exemptés. */
@@ -889,7 +890,6 @@ app.post('/api/reports', auth, wrap(async (req, res) => {
 }));
 
 /* ---------- Administration ---------- */
-const admin = [auth, adminOnly];
 
 app.get('/api/admin/stats', ...admin, wrap(async (req, res) => {
   const r = await pool.query(`SELECT
