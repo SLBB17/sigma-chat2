@@ -137,6 +137,8 @@ async function init() {
       views INT NOT NULL DEFAULT 0,
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     );
+    ALTER TABLE videos ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'upload';
+    ALTER TABLE videos ADD COLUMN IF NOT EXISTS external_id TEXT;
     CREATE INDEX IF NOT EXISTS videos_feed ON videos (status, kind, id);
     CREATE TABLE IF NOT EXISTS video_likes (
       video_id INT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
