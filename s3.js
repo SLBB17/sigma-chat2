@@ -33,7 +33,8 @@ const configured = () => { const c = env(); return !!(c.endpoint && c.bucket && 
 function presign(method, key, { expires = 600, cfg = env(), now = new Date() } = {}) {
   const u = new URL(cfg.endpoint);
   const host = cfg.pathStyle ? u.host : cfg.bucket + '.' + u.host;
-  const uri = cfg.pathStyle ? '/' + enc(cfg.bucket) + '/' + encPath(key) : '/' + encPath(key);
+  const base = u.pathname.replace(/\/+$/, ''); // certaines adresses ont un chemin (ex. https://xxx.supabase.co/storage/v1/s3)
+  const uri = cfg.pathStyle ? base + '/' + enc(cfg.bucket) + '/' + encPath(key) : base + '/' + encPath(key);
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, '');
   const date = amzDate.slice(0, 8);
   const scope = `${date}/${cfg.region}/s3/aws4_request`;
