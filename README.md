@@ -113,9 +113,15 @@ Dans une discussion privée, bouton **Bloquer** en haut ; dans un groupe, lien �
 - Les balises de partage (titre et description) sont dans `public/index.html`. Pour une belle image d'aperçu sur WhatsApp, Discord et Instagram, ajoute une image PNG 1200x630 dans `public/` et la balise `<meta property="og:image" content="https://ton-site.onrender.com/apercu.png">`.
 
 ### Vidéos : Shorts et vidéos longues
-Onglet **Vidéos** : **Shorts** (défilement vertical, 60 secondes maximum, lecture automatique), **Vidéos** (longues, 30 minutes maximum, en grille avec lecteur) et **Mes vidéos**. Bouton **Publier** pour envoyer une vidéo ; likes, vues, signalement.
+Onglet **Vidéos** : **Shorts** (défilement vertical, lecture automatique), **Vidéos** (longues, en grille avec lecteur) et **Mes vidéos**. Bouton **Publier** pour ajouter une vidéo ; likes, vues, signalement.
 
-**Pourquoi un stockage à part ?** Le disque de Render gratuit est effacé à chaque redémarrage et le serveur est petit : les vidéos sont donc envoyées *directement du navigateur vers un stockage compatible S3*, avec un lien signé valable 10 minutes. Le serveur ne reçoit jamais le fichier (il ne garde que le titre, la durée, etc. dans PostgreSQL). Sans configuration, l'onglet Vidéos affiche « bientôt » et rien d'autre ne change.
+**Deux façons d'ajouter une vidéo :**
+1. **Lien YouTube : sans stockage, sans aucun paiement, sans rien configurer.** On publie sa vidéo sur YouTube (en « publique » ou « non répertoriée », avec l'intégration autorisée), puis on colle le lien dans Sigma Chat. Le lecteur YouTube s'affiche dans le site (adresse `youtube-nocookie.com`). Le serveur vérifie auprès de YouTube que la vidéo existe, est publique et peut être intégrée, et reprend son titre si tu n'en donnes pas. Pas de limite de durée ni de poids. Accepte les liens `youtube.com/watch`, `youtu.be`, `youtube.com/shorts` et `embed`. Une même vidéo ne peut être publiée qu'une fois.
+2. **Envoi d'un fichier** (MP4, WebM, MOV) : demande un stockage externe compatible S3, voir plus bas. Sans cette configuration, seul le lien YouTube est proposé.
+
+Les deux types passent par la même modération (validation par un admin, signalements, mots interdits, quotas par jour). Si YouTube supprime ou rend privée une vidéo, elle ne se lit plus : supprime-la de Sigma Chat.
+
+**Pourquoi un stockage à part ?** Le disque de Render gratuit est effacé à chaque redémarrage et le serveur est petit : les vidéos sont donc envoyées *directement du navigateur vers un stockage compatible S3*, avec un lien signé valable 10 minutes. Le serveur ne reçoit jamais le fichier (il ne garde que le titre, la durée, etc. dans PostgreSQL). Sans configuration, seuls les liens YouTube sont proposés, et rien d'autre ne change.
 
 **Mise en place avec Cloudflare R2** (le plus simple ; vérifie les conditions actuelles sur cloudflare.com : Cloudflare propose 10 Go gratuits par mois, des opérations gratuites jusqu'à un quota et aucun frais de sortie de données ; un moyen de paiement peut être demandé à l'activation) :
 1. Cloudflare > **R2** > crée un **bucket** (ex. `sigma-videos`).
@@ -134,6 +140,22 @@ Onglet **Vidéos** : **Shorts** (défilement vertical, 60 secondes maximum, lect
    | `S3_SECRET_ACCESS_KEY` | la Secret Access Key |
    | `S3_PUBLIC_URL` | l'adresse publique du bucket (sans `/` final) |
 6. Le service redémarre : l'onglet Vidéos est actif. Autres stockages S3 (Backblaze B2, AWS S3…) : mêmes variables, avec `S3_REGION` (et `S3_PATH_STYLE=false` pour AWS S3).
+
+**Sans moyen de paiement : Backblaze B2.** Sa page d'inscription annonce « No credit card required » et 10 Go gratuits ; il est compatible S3, donc il marche avec ce projet sans rien changer au code (vérifie les conditions actuelles sur backblaze.com avant de t'inscrire) :
+1. Crée un compte sur backblaze.com (B2 Cloud Storage), puis **Buckets > Create a Bucket** : nom au choix, fichiers **Public**.
+2. Sur la page du bucket, note l'**Endpoint** (du type `s3.us-west-004.backblazeb2.com`) : la partie `us-west-004` est ta région. Ouvre un fichier envoyé pour lire son **Friendly URL** (du type `https://f004.backblazeb2.com/file/NOM_DU_BUCKET/...`).
+3. **Bucket Settings > CORS Rules** : choisis le partage avec ton site (le plus simple pour commencer : « Share everything in this bucket with this origin », en indiquant `https://ton-site.onrender.com`). Si l'envoi est bloqué par une erreur CORS dans la console du navigateur, passe aux règles personnalisées (avec les opérations S3 : voir la page « Cross-Origin Resource Sharing Rules » de la documentation Backblaze).
+4. **Application Keys > Add a New Application Key** : limite-la à ce bucket, accès lecture et écriture. Note le **keyID** et l'**applicationKey** (affichée une seule fois).
+5. Variables sur Render :
+   | Clé | Valeur |
+   |---|---|
+   | `S3_ENDPOINT` | `https://s3.us-west-004.backblazeb2.com` (ton endpoint) |
+   | `S3_REGION` | `us-west-004` (ta région) |
+   | `S3_BUCKET` | le nom du bucket |
+   | `S3_ACCESS_KEY_ID` | le keyID |
+   | `S3_SECRET_ACCESS_KEY` | l'applicationKey |
+   | `S3_PUBLIC_URL` | `https://f004.backblazeb2.com/file/NOM_DU_BUCKET` (sans `/` final) |
+6. Avec seulement 10 Go gratuits, protège-toi : mets par exemple `VIDEO_LONG_MAX_MB=200` et `VIDEO_USER_QUOTA_MB=300`. Backblaze annonce des téléchargements gratuits jusqu'à 3 fois le volume stocké par mois, puis un tarif au-delà : regarde dans ton compte (Caps & Alerts) ce qui se passe quand tu dépasses sans carte enregistrée.
 
 **Limites** (modifiables avec des variables sur Render) : short 60 s et 60 Mo (`VIDEO_SHORT_MAX_MB`), vidéo longue 30 min (`VIDEO_LONG_MAX_MIN`) et 500 Mo (`VIDEO_LONG_MAX_MB`), 5 vidéos par jour (`VIDEO_DAILY_LIMIT`), 2 Go par personne (`VIDEO_USER_QUOTA_MB`). Formats : MP4, WebM, MOV. Les admins n'ont pas de limite de quota.
 
@@ -178,6 +200,39 @@ Au redémarrage, le compte est créé automatiquement (et son mot de passe est r
 - Une personne en sourdine ne peut ni envoyer de message ni publier de série.
 
 Aucun dictionnaire n'est parfait : surveille Admin > Journal les premiers jours et ajuste avec Admin > Mots.
+
+### Toutes les variables Render (Environment)
+Service Render > **Environment** > **Add Environment Variable** > **Save changes** (le service redémarre tout seul). Ne mets jamais ces valeurs dans le code ni sur GitHub.
+
+| Clé | Obligatoire ? | Exemple | À quoi ça sert (valeur par défaut) |
+|---|---|---|---|
+| `DATABASE_URL` | **Oui** | `postgres://user:mdp@hote/base` | Adresse de la base PostgreSQL (Neon, Supabase…) |
+| `JWT_SECRET` | **Oui** | une longue phrase au hasard | Sécurise les connexions. Si elle change, tout le monde doit se reconnecter |
+| `PORT` | Non | | Fourni par Render, n'y touche pas |
+| `ADMIN_USERNAME` | Recommandé | `admin_sigma` | Pseudo du compte admin (3 à 20 caractères : lettres, chiffres, `_`) |
+| `ADMIN_PASSWORD` | Recommandé | 8 caractères minimum | Mot de passe admin, réappliqué à chaque démarrage. Inutile avec la connexion Sigma Exchange |
+| `SIGMA_LOGIN_URL` | Non | adresse de la route de connexion de Sigma Exchange | Active la connexion avec le compte Sigma Exchange. Vide = comptes propres à Sigma Chat |
+| `SIGMA_FIELD_USER` | Non | `username` | Nom du champ « identifiant » attendu par Sigma Exchange (`username`) |
+| `SIGMA_FIELD_PASS` | Non | `password` | Nom du champ « mot de passe » attendu par Sigma Exchange (`password`) |
+| `MODERATION_LEVEL` | Non | `normal` | Niveau de départ : `souple`, `normal` ou `strict`. Le réglage fait ensuite dans Admin > Mots est prioritaire (`normal`) |
+| `BANNED_WORDS` | Non | `mot1,mot2` | Mots interdits en plus du dictionnaire, traités comme des insultes (aucun) |
+| `ALLOWED_WORDS` | Non | `mot1,mot2` | Mots à autoriser malgré le dictionnaire (aucun) |
+| `POINTS_DAILY_CAP` | Non | `200` | Plafond de points gagnés par jour et par personne (`200`) |
+| `S3_ENDPOINT` | Pour les vidéos | `https://s3.us-west-004.backblazeb2.com` | Adresse S3 du stockage |
+| `S3_BUCKET` | Pour les vidéos | `sigma-videos` | Nom du bucket |
+| `S3_ACCESS_KEY_ID` | Pour les vidéos | | Identifiant de la clé d'accès (keyID chez Backblaze) |
+| `S3_SECRET_ACCESS_KEY` | Pour les vidéos | | Clé secrète (applicationKey chez Backblaze) |
+| `S3_PUBLIC_URL` | Pour les vidéos | `https://f004.backblazeb2.com/file/sigma-videos` | Adresse publique de lecture, sans `/` final |
+| `S3_REGION` | Non | `us-west-004` | Région du stockage (`auto`, adapté à Cloudflare R2) |
+| `S3_PATH_STYLE` | Non | `false` | Mets `false` seulement pour AWS S3 (`true`) |
+| `VIDEO_SHORT_MAX_MB` | Non | `60` | Poids maximum d'un short, en Mo (`60`) |
+| `VIDEO_LONG_MAX_MB` | Non | `200` | Poids maximum d'une vidéo longue, en Mo (`500`) |
+| `VIDEO_LONG_MAX_MIN` | Non | `30` | Durée maximum d'une vidéo longue, en minutes (`30`) |
+| `VIDEO_USER_QUOTA_MB` | Non | `300` | Espace vidéo maximum par personne, en Mo (`2000`) |
+| `VIDEO_DAILY_LIMIT` | Non | `5` | Nombre maximum de vidéos envoyées par jour et par personne (`5`) |
+| `VIDEO_REVIEW` | Non | `off` | `off` = publication sans validation par un admin, déconseillé (`on`) |
+
+Les 5 variables `S3_...` sont toutes nécessaires pour activer l'**envoi de fichiers** ; les liens YouTube fonctionnent sans aucune variable. Si tu déploies avec `render.yaml` (Blueprint), certaines (`JWT_SECRET`, `MODERATION_LEVEL`, `POINTS_DAILY_CAP`) y ont déjà une valeur ; les autres sont à remplir à la main dans Render.
 
 ### Tester en local
 ```
