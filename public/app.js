@@ -575,6 +575,15 @@ $('#stBack').onclick = () => ($('#study').hidden = true);
 let vidKind = 'short', vidCfg = null, shortsMuted = true, shortObs = null, moreObs = null;
 const vids = new Map(); // id -> vidéo (pour le lecteur)
 const vidFmt = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+const vidDur = (v) => (v.source === 'youtube' ? 'YouTube' : vidFmt(v.duration));
+const ytThumb = (id) => 'https://i.ytimg.com/vi/' + encodeURIComponent(id) + '/hqdefault.jpg';
+const ytFrame = (id, extra = '') => `<iframe src="https://www.youtube-nocookie.com/embed/${encodeURIComponent(id)}?playsinline=1&rel=0${extra}" allow="autoplay; encrypted-media; picture-in-picture; fullscreen" allowfullscreen referrerpolicy="strict-origin-when-cross-origin" title="Vidéo YouTube"></iframe>`;
+function ytLoad(emb) { // charge le lecteur YouTube (muet pour que l'autoplay soit autorisé)
+  if ($('iframe', emb)) return;
+  emb.insertAdjacentHTML('beforeend', ytFrame(emb.dataset.yt, '&autoplay=1&mute=1&loop=1&playlist=' + encodeURIComponent(emb.dataset.yt)));
+  emb.classList.add('on');
+}
+function ytUnload(emb) { const f = $('iframe', emb); if (f) f.remove(); emb.classList.remove('on'); }
 const vidConfig = async () => (vidCfg ||= await api('/videos/config'));
 const VID_STATUS = { pending: 'En attente de validation', published: 'Publiée', hidden: 'Masquée' };
 
@@ -586,17 +595,19 @@ $$('#vidSeg button').forEach((b) => (b.onclick = () => {
 
 function shortHTML(v) {
   return `<div class="short" data-id="${v.id}"><div class="s-wrap">
-    <video src="${esc(v.url)}" loop playsinline preload="metadata" muted></video>
+    ${v.source === 'youtube'
+      ? `<div class="s-embed" data-yt="${esc(v.external_id)}"><img src="${esc(ytThumb(v.external_id))}" alt=""><button class="s-play" aria-label="Lire">▶</button></div>`
+      : `<video src="${esc(v.url)}" loop playsinline preload="metadata" muted></video>`}
     <div class="s-info"><div>${nameHTML(v.author, v)}</div><div class="s-title">${esc(v.title)}</div></div>
     <div class="s-side">
       <button class="s-btn${v.liked ? ' on' : ''}" data-like="${v.id}" aria-label="J'aime">❤<small>${v.likes}</small></button>
-      <button class="s-btn" data-mute aria-label="Son">${shortsMuted ? '🔇' : '🔊'}</button>
+      ${v.source === 'youtube' ? '' : `<button class="s-btn" data-mute aria-label="Son">${shortsMuted ? '🔇' : '🔊'}</button>`}
       <button class="s-btn" data-vrep="${v.id}" aria-label="Signaler">⚑</button>
     </div></div></div>`;
 }
 function cardHTML(v) {
   return `<div class="row deck vcard" data-play="${v.id}"><div class="vthumb">
-    <video src="${esc(v.url)}#t=0.5" preload="metadata" muted playsinline></video><span class="vdur">${vidFmt(v.duration)}</span></div>
+    ${v.source === 'youtube' ? `<img src="${esc(ytThumb(v.external_id))}" alt="" loading="lazy">` : `<video src="${esc(v.url)}#t=0.5" preload="metadata" muted playsinline></video>`}<span class="vdur">${vidDur(v)}</span></div>
     <div class="top"><div class="grow"><div class="name">${esc(v.title)}</div>
     <div class="sub">${nameHTML(v.author, v)}</div><div class="sub">${v.views} vue(s), ❤ ${v.likes}</div></div></div></div>`;
 }
@@ -617,11 +628,13 @@ function wireShorts() {
   $$('.short', feed).forEach((el) => {
     if (el.dataset.wired) return;
     el.dataset.wired = '1';
-    const video = $('video', el);
-    video.onclick = () => (video.paused ? video.play() : video.pause());
+    const video = $('video', el), emb = $('.s-embed', el);
+    if (video) video.onclick = () => (video.paused ? video.play() : video.pause());
+    if (emb) $('.s-play', emb).onclick = () => ytLoad(emb);
     $('[data-like]', el).onclick = (e) => toggleLike(el.dataset.id, e.currentTarget);
     $('[data-vrep]', el).onclick = () => reportVideo(el.dataset.id);
-    $('[data-mute]', el).onclick = () => {
+    const muteBtn = $('[data-mute]', el);
+    if (muteBtn) muteBtn.onclick = () => {
       shortsMuted = !shortsMuted;
       $$('#vidFeed video').forEach((x) => (x.muted = shortsMuted));
       $$('#vidFeed [data-mute]').forEach((x) => (x.textContent = shortsMuted ? '🔇' : '🔊'));
@@ -633,11 +646,12 @@ function setupShortObservers() {
   if (shortObs) shortObs.disconnect();
   shortObs = new IntersectionObserver((entries) => {
     entries.forEach((e) => {
-      const video = $('video', e.target);
+      const video = $('video', e.target), emb = $('.s-embed', e.target);
       if (e.isIntersecting && e.intersectionRatio >= 0.6) {
-        video.muted = shortsMuted; video.play().catch(() => {});
+        if (video) { video.muted = shortsMuted; video.play().catch(() => {}); }
+        if (emb) ytLoad(emb);
         if (!e.target.dataset.seen) { e.target.dataset.seen = '1'; api('/videos/' + e.target.dataset.id + '/view', 'POST').catch(() => {}); }
-      } else video.pause();
+      } else { if (video) video.pause(); if (emb) ytUnload(emb); }
     });
   }, { root: $('#vidFeed'), threshold: [0, 0.6] });
 }
@@ -659,7 +673,7 @@ const loadVideos = safe(async (reset = true) => {
     list.forEach((v) => vids.set(v.id, v));
     feed.innerHTML = list.length ? list.map((v) => `
       <div class="row deck"><div class="top" data-play="${v.id}"><div class="grow"><div class="name">${esc(v.title)}</div>
-        <div class="sub">${v.kind === 'short' ? 'Short' : 'Vidéo longue'}, ${vidFmt(v.duration)}, ${v.views} vue(s), ❤ ${v.likes}</div></div>
+        <div class="sub">${v.kind === 'short' ? 'Short' : 'Vidéo longue'}, ${vidDur(v)}, ${v.views} vue(s), ❤ ${v.likes}</div></div>
         <span class="tag">${VID_STATUS[v.status] || v.status}</span></div>
         <div class="acts"><button class="del" data-vdel="${v.id}">Supprimer</button></div></div>`).join('')
       : '<p class="empty">Tu n\'as pas encore publié de vidéo. Touche « Publier » pour commencer.</p>';
@@ -703,7 +717,9 @@ const loadVideos = safe(async (reset = true) => {
 function openPlayer(id) {
   const v = vids.get(id); if (!v) return;
   $('#plTitle').textContent = v.title;
-  const p = $('#plVideo'); p.src = v.url; p.play().catch(() => {});
+  const p = $('#plVideo'), emb = $('#plEmbed');
+  if (v.source === 'youtube') { p.pause(); p.removeAttribute('src'); p.hidden = true; emb.hidden = false; emb.innerHTML = ytFrame(v.external_id, '&autoplay=1'); }
+  else { emb.hidden = true; emb.innerHTML = ''; p.hidden = false; p.src = v.url; p.play().catch(() => {}); }
   $('#plMeta').innerHTML = `<div>${nameHTML(v.author, v)}</div>
     <div class="sub">${v.views} vue(s)${v.status && v.status !== 'published' ? ' · ' + (VID_STATUS[v.status] || v.status) : ''}</div>
     <p class="vdesc">${esc(v.description || '')}</p>
@@ -714,10 +730,10 @@ function openPlayer(id) {
   $('#player').hidden = false;
   if (v.status === 'published') api('/videos/' + id + '/view', 'POST').catch(() => {});
 }
-$('#plBack').onclick = () => { $('#plVideo').pause(); $('#plVideo').removeAttribute('src'); $('#player').hidden = true; };
+$('#plBack').onclick = () => { $('#plEmbed').innerHTML = ''; $('#plVideo').pause(); $('#plVideo').removeAttribute('src'); $('#player').hidden = true; };
 
 /* Envoi d'une vidéo : directement vers le stockage (le serveur ne reçoit pas le fichier) */
-let upKind = 'short';
+let upKind = 'short', upSrc = 'youtube';
 const readDuration = (file) => new Promise((resolve, reject) => {
   const v = document.createElement('video'), url = URL.createObjectURL(file);
   v.preload = 'metadata';
@@ -735,24 +751,50 @@ const putFile = (url, file, type, onProgress) => new Promise((resolve, reject) =
   x.send(file);
 });
 function upInfoText(cfg) {
+  if (upSrc === 'youtube')
+    return 'Publie ta vidéo sur YouTube (en « publique » ou « non répertoriée », intégration autorisée), puis colle son lien ici. Aucun fichier à envoyer, aucune limite de durée.';
   return upKind === 'short'
     ? 'Short : ' + cfg.shortMaxSec + ' secondes maximum, ' + cfg.shortMaxMb + ' Mo maximum. MP4, WebM ou MOV.'
     : 'Vidéo longue : ' + cfg.longMaxMin + ' minutes maximum, ' + cfg.longMaxMb + ' Mo maximum. MP4, WebM ou MOV.';
 }
+async function refreshUp() {
+  const cfg = await vidConfig();
+  if (!cfg.upload) upSrc = 'youtube'; // pas de stockage configuré : liens YouTube seulement
+  $$('#upSrc button').forEach((x) => { x.classList.toggle('on', x.dataset.s === upSrc); if (x.dataset.s === 'file') x.hidden = !cfg.upload; });
+  $('#upLink').hidden = upSrc !== 'youtube'; $('#upFile').hidden = upSrc !== 'file';
+  $('#upTitle').placeholder = upSrc === 'youtube' ? 'Titre (facultatif : repris de YouTube)' : 'Titre';
+  $('#upInfo').textContent = upInfoText(cfg) + (cfg.review && !me.is_admin ? ' Tes premières vidéos sont vérifiées par un modérateur avant publication.' : '');
+}
 $$('#upKind button').forEach((b) => (b.onclick = safe(async () => {
   upKind = b.dataset.k;
   $$('#upKind button').forEach((x) => x.classList.toggle('on', x === b));
-  $('#upInfo').textContent = upInfoText(await vidConfig());
+  await refreshUp();
 })));
+$$('#upSrc button').forEach((b) => (b.onclick = safe(async () => { upSrc = b.dataset.s; await refreshUp(); })));
 $('#uploadBtn').onclick = safe(async () => {
-  const cfg = await vidConfig();
-  $('#upFile').value = ''; $('#upTitle').value = ''; $('#upDesc').value = ''; $('#upCert').checked = false;
-  $('#upBar').hidden = true; $('#upInfo').textContent = upInfoText(cfg) + (cfg.review && !me.is_admin ? ' Tes premières vidéos sont vérifiées par un modérateur avant publication.' : '');
+  $('#upFile').value = ''; $('#upLink').value = ''; $('#upTitle').value = ''; $('#upDesc').value = ''; $('#upCert').checked = false;
+  $('#upBar').hidden = true;
+  await refreshUp();
   $('#upload').hidden = false;
 });
+async function sendYoutube() {
+  const link = $('#upLink').value.trim();
+  if (!link) throw new Error('Colle le lien de ta vidéo YouTube');
+  if (!$('#upCert').checked) throw new Error('Coche la case de certification');
+  $('#upGo').disabled = true;
+  try {
+    const r = await api('/videos/youtube', 'POST', { url: link, kind: upKind, title: $('#upTitle').value, description: $('#upDesc').value, certified: true });
+    toast(r.status === 'published' ? 'Vidéo publiée !' : 'Vidéo envoyée : elle sera visible après validation.');
+    $('#upload').hidden = true;
+    vidKind = 'mine';
+    $$('#vidSeg button').forEach((x) => x.classList.toggle('on', x.dataset.k === 'mine'));
+    loadVideos(true);
+  } finally { $('#upGo').disabled = false; }
+}
 $('#upBack').onclick = () => ($('#upload').hidden = true);
 $('#upGo').onclick = safe(async () => {
   const cfg = await vidConfig();
+  if (upSrc === 'youtube') return sendYoutube();
   const file = $('#upFile').files[0];
   if (!file) throw new Error('Choisis une vidéo');
   const title = $('#upTitle').value.trim();
@@ -819,7 +861,7 @@ const loadAdmin = safe(async () => {
     const ST = { pending: 'À valider', published: 'Publiée', hidden: 'Masquée' };
     box.innerHTML = list.length ? list.map((v) => `
       <div class="row deck"><div class="top" data-pv="${v.id}"><div class="grow"><div class="name">${esc(v.title)}</div>
-        <div class="sub">par ${esc(v.author)}, ${v.kind === 'short' ? 'short' : 'longue'}, ${vidFmt(v.duration)}, ${Math.round(v.size / 1048576)} Mo, ${v.views} vue(s), ${v.reports} signalement(s)</div></div>
+        <div class="sub">par ${esc(v.author)}, ${v.kind === 'short' ? 'short' : 'longue'}, ${vidDur(v)}, ${Math.round(v.size / 1048576)} Mo, ${v.views} vue(s), ${v.reports} signalement(s)</div></div>
         <span class="tag">${ST[v.status] || v.status}</span></div>
         <div class="acts">
           <button data-vplay="${v.id}">Regarder</button>
