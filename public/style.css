@@ -276,3 +276,13 @@ select { background: var(--surface); border: 1px solid var(--line); border-radiu
 .vdur { position: absolute; right: .4rem; bottom: .4rem; background: rgba(0,0,0,.75); padding: .05rem .4rem; border-radius: 6px; font-size: .75rem; }
 #plVideo { width: 100%; max-height: 60vh; background: #000; display: block; }
 .vdesc { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--muted); }
+
+/* ===== Vidéos YouTube ===== */
+.s-embed { position: relative; width: 100%; height: 100%; background: #000; }
+.s-embed img { width: 100%; height: 100%; object-fit: cover; }
+.s-embed iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+.s-embed.on img, .s-embed.on .s-play { display: none; }
+.s-play { position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; border-radius: 50%; background: rgba(0,0,0,.6); border: 2px solid var(--gold); color: var(--gold); font-size: 1.6rem; cursor: pointer; }
+.vthumb img { width: 100%; height: 100%; object-fit: cover; }
+.embed { aspect-ratio: 16 / 9; background: #000; }
+.embed iframe { width: 100%; height: 100%; border: 0; }
