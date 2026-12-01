@@ -628,7 +628,8 @@ const MB = 1024 * 1024;
 const viewSeen = new Map(); // anti-gonflage des vues : une vue par personne et par vidéo et par heure
 
 async function removeObjects(keys) { // suppression des fichiers dans le stockage (sans bloquer si ça échoue)
-  if (!s3.configured()) return;
+  keys = keys.filter((k) => !k.startsWith('youtube:')); // les vidéos YouTube n'ont aucun fichier chez nous
+  if (!s3.configured() || !keys.length) return;
   await Promise.all(keys.map((k) => s3.remove(k).catch((e) => console.error('suppression fichier :', e.message))));
 }
 async function deleteVideos(where, params) { // supprime fichiers + lignes
@@ -642,16 +643,82 @@ setInterval(() => { // nettoyage des envois jamais terminés
   deleteVideos("status='uploading' AND created_at < now() - interval '3 hours'", []).catch(() => {});
 }, 3600000).unref();
 
-const VIDEO_SELECT = `SELECT v.id, v.owner_id, v.kind, v.title, v.description, v.duration, v.views, v.status, v.object_key, v.created_at,
+const VIDEO_SELECT = `SELECT v.id, v.owner_id, v.kind, v.title, v.description, v.duration, v.views, v.status, v.object_key, v.source, v.external_id, v.created_at,
   u.username AS author, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame,
   (SELECT COUNT(*) FROM video_likes l WHERE l.video_id=v.id)::int AS likes,
   EXISTS (SELECT 1 FROM video_likes l WHERE l.video_id=v.id AND l.user_id=$1) AS liked
   FROM videos v JOIN users u ON u.id=v.owner_id`;
-const shapeVideo = (v) => { const { object_key, ...rest } = v; return { ...rest, url: s3.publicUrl(object_key) }; };
+const shapeVideo = (v) => { const { object_key, ...rest } = v; return { ...rest, url: v.source === 'youtube' ? null : s3.publicUrl(object_key) }; };
 
 app.get('/api/videos/config', auth, (req, res) => res.json({
-  enabled: s3.configured(), shortMaxSec: VID.shortMaxSec, shortMaxMb: VID.shortMaxMb, longMaxMb: VID.longMaxMb,
+  enabled: true, upload: s3.configured(), youtube: true, // les liens YouTube marchent sans aucun stockage
+ shortMaxSec: VID.shortMaxSec, shortMaxMb: VID.shortMaxMb, longMaxMb: VID.longMaxMb,
   longMaxMin: VID.longMaxMin, dailyLimit: VID.dailyLimit, review: VID.review
+}));
+
+// Validation : un admin, ou une personne de confiance (3 vidéos déjà publiées et aucun avertissement), publie directement
+async function videoStatusFor(user) {
+  let trusted = user.is_admin || !VID.review;
+  if (!trusted) {
+    const t = (await pool.query(
+      "SELECT (SELECT COUNT(*) FROM videos WHERE owner_id=$1 AND status='published')::int AS n, (SELECT strikes FROM users WHERE id=$1) AS strikes", [user.id])).rows[0];
+    trusted = t.n >= 3 && t.strikes === 0;
+  }
+  return trusted ? 'published' : 'pending';
+}
+
+/* ----- Vidéos par lien YouTube : aucun stockage, aucun paiement ----- */
+function youtubeId(input) {
+  let u;
+  try { u = new URL(String(input).trim()); } catch { return null; }
+  if (!/^https?:$/.test(u.protocol)) return null;
+  const host = u.hostname.replace(/^(www|m)\./, '');
+  let id = null;
+  if (host === 'youtu.be') id = u.pathname.slice(1).split('/')[0];
+  else if (host === 'youtube.com' || host === 'youtube-nocookie.com') {
+    if (u.pathname === '/watch') id = u.searchParams.get('v');
+    else { const m = u.pathname.match(/^\/(shorts|embed|live|v)\/([^/?]+)/); if (m) id = m[2]; }
+  }
+  return id && /^[A-Za-z0-9_-]{11}$/.test(id) ? id : null;
+}
+async function youtubeInfo(id) { // YouTube confirme que la vidéo existe, est publique et peut être intégrée
+  const r = await fetch('https://www.youtube.com/oembed?format=json&url=' + encodeURIComponent('https://www.youtube.com/watch?v=' + id), { signal: AbortSignal.timeout(6000) });
+  if (r.status === 404 || r.status === 400) return { error: 'Vidéo introuvable ou privée (mets-la en « publique » ou « non répertoriée »).' };
+  if (r.status === 401 || r.status === 403) return { error: 'Le propriétaire de cette vidéo n\'autorise pas son affichage sur d\'autres sites.' };
+  if (!r.ok) throw new Error('YouTube a répondu ' + r.status);
+  const d = await r.json();
+  return { title: String(d.title || '') };
+}
+
+app.post('/api/videos/youtube', auth, wrap(async (req, res) => {
+  if (req.user.muted) return res.status(400).json({ error: 'Tu es en sourdine : tu ne peux pas publier pour le moment.' });
+  const id = youtubeId(req.body.url);
+  if (!id) return res.status(400).json({ error: 'Lien YouTube invalide. Colle l\'adresse d\'une vidéo ou d\'un short YouTube.' });
+  if (req.body.certified !== true) return res.status(400).json({ error: 'Coche la case de certification.' });
+  const kind = req.body.kind === 'long' && !/\/shorts\//.test(String(req.body.url)) ? 'long' : 'short';
+  if (!req.user.is_admin) {
+    const day = await pool.query("SELECT COUNT(*)::int AS n FROM videos WHERE owner_id=$1 AND created_at > now() - interval '1 day'", [req.user.id]);
+    if (day.rows[0].n >= VID.dailyLimit) return res.status(400).json({ error: 'Limite atteinte : ' + VID.dailyLimit + ' vidéos par jour.' });
+  }
+  const dup = await pool.query("SELECT 1 FROM videos WHERE external_id=$1 AND status<>'uploading' LIMIT 1", [id]);
+  if (dup.rows[0]) return res.status(400).json({ error: 'Cette vidéo est déjà sur Sigma Chat.' });
+  let info;
+  try { info = await youtubeInfo(id); } catch (e) { return res.status(502).json({ error: 'Impossible de vérifier la vidéo auprès de YouTube pour le moment, réessaie dans un instant.' }); }
+  if (info.error) return res.status(400).json({ error: info.error });
+  const title = String(req.body.title || '').trim().slice(0, 100) || info.title.slice(0, 100);
+  const description = String(req.body.description || '').trim().slice(0, 500);
+  if (!title) return res.status(400).json({ error: 'Donne un titre à ta vidéo' });
+  if (!req.user.is_admin) {
+    const text = title + ' ' + description + ' ' + info.title;
+    if (mod.badWords(text, 'deck') || mod.countLinks(text) > 3) return res.status(400).json({ error: 'Le titre ou la description contient un langage interdit ou trop de liens.' });
+  }
+  const status = await videoStatusFor(req.user);
+  await pool.query(
+    `INSERT INTO videos(owner_id, kind, title, description, object_key, mime, size, duration, status, source, external_id)
+     VALUES($1,$2,$3,$4,$5,'video/youtube',0,0,$6,'youtube',$7)`,
+    [req.user.id, kind, title, description, 'youtube:' + crypto.randomUUID(), status, id]);
+  if (status === 'published') checkSoon(req.user.id);
+  res.json({ status });
 }));
 
 app.post('/api/videos/upload-url', auth, wrap(async (req, res) => {
@@ -699,14 +766,7 @@ app.post('/api/videos/:id/complete', auth, wrap(async (req, res) => {
     await deleteVideos('id=$1', [id]);
     return res.status(400).json({ error: 'Fichier trop lourd (maximum ' + maxMb + ' Mo).' });
   }
-  // Validation : un admin, ou une personne de confiance (3 vidéos déjà publiées et aucun avertissement), publie directement
-  let trusted = req.user.is_admin || !VID.review;
-  if (!trusted) {
-    const t = (await pool.query(
-      "SELECT (SELECT COUNT(*) FROM videos WHERE owner_id=$1 AND status='published')::int AS n, (SELECT strikes FROM users WHERE id=$1) AS strikes", [req.user.id])).rows[0];
-    trusted = t.n >= 3 && t.strikes === 0;
-  }
-  const status = trusted ? 'published' : 'pending';
+  const status = await videoStatusFor(req.user);
   await pool.query('UPDATE videos SET title=$1, description=$2, duration=$3, size=$4, status=$5 WHERE id=$6', [title, description, duration, info.size, status, id]);
   if (status === 'published') checkSoon(req.user.id);
   res.json({ status });
@@ -757,7 +817,7 @@ app.delete('/api/videos/:id', auth, wrap(async (req, res) => {
 
 app.get('/api/admin/videos', ...admin, wrap(async (req, res) => {
   const r = await pool.query(
-    `SELECT v.id, v.owner_id, v.kind, v.title, v.description, v.duration, v.size, v.views, v.status, v.object_key, v.created_at,
+    `SELECT v.id, v.owner_id, v.kind, v.title, v.description, v.duration, v.size, v.views, v.status, v.object_key, v.source, v.external_id, v.created_at,
       u.username AS author, 0 AS likes, false AS liked,
       (SELECT COUNT(*) FROM reports r WHERE r.type='video' AND r.target_id=v.id AND r.status='open')::int AS reports
      FROM videos v JOIN users u ON u.id=v.owner_id WHERE v.status<>'uploading'
