@@ -157,6 +157,7 @@
   </header>
   <div class="scroll">
     <video id="plVideo" controls playsinline></video>
+    <div id="plEmbed" class="embed" hidden></div>
     <div class="pad" id="plMeta"></div>
   </div>
 </section>
@@ -171,8 +172,13 @@
       <button data-k="short" class="on">Short</button>
       <button data-k="long">Vidéo longue</button>
     </div>
+    <div class="seg inline-seg" id="upSrc">
+      <button data-s="youtube" class="on">Lien YouTube</button>
+      <button data-s="file">Envoyer un fichier</button>
+    </div>
     <p id="upInfo" class="muted small-text"></p>
-    <input id="upFile" type="file" accept="video/mp4,video/webm,video/quicktime">
+    <input id="upLink" placeholder="Colle ici le lien de ta vidéo YouTube" autocomplete="off">
+    <input id="upFile" type="file" accept="video/mp4,video/webm,video/quicktime" hidden>
     <input id="upTitle" placeholder="Titre" maxlength="100">
     <textarea id="upDesc" placeholder="Description (facultatif)" maxlength="500"></textarea>
     <label class="check"><input type="checkbox" id="upCert"> Je certifie avoir les droits sur cette vidéo et qu'elle respecte les règles du site : rien de choquant, haineux, sexuel ou illégal.</label>
