@@ -146,6 +146,22 @@ async function init() {
       PRIMARY KEY (video_id, user_id)
     );
 
+    -- Virements de points et cadeaux (points virtuels, sans valeur réelle)
+    CREATE TABLE IF NOT EXISTS transfers (
+      id SERIAL PRIMARY KEY,
+      sender_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      receiver_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      amount INT NOT NULL DEFAULT 0,
+      fee INT NOT NULL DEFAULT 0,
+      item_id TEXT,
+      message TEXT NOT NULL DEFAULT '',
+      seen BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS transfers_receiver ON transfers (receiver_id, id);
+    CREATE INDEX IF NOT EXISTS transfers_sender ON transfers (sender_id, created_at);
+
     -- Contacts bloqués
     CREATE TABLE IF NOT EXISTS blocks (
       blocker_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
