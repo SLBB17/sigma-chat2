@@ -168,6 +168,16 @@ Les deux types passent par la même modération (validation par un admin, signal
 - Tu es responsable de ce qui est hébergé sur ton site : retire rapidement tout contenu illégal, et ajoute des mentions légales et un moyen de te contacter.
 - Nouveaux trophées : Réalisateur, Créateur de contenu, Succès d'audience.
 
+### Cadeaux et virements
+Dans **Boutique > Cadeaux**, ou avec le bouton 🎁 en haut d'une discussion privée :
+- **Virement de points** : envoie des points à quelqu'un (maximum 500 par virement, 1000 par jour par défaut).
+- **Offrir un objet** : choisis un objet de la boutique (bouton « Offrir » sur chaque objet, ou depuis l'onglet Cadeaux). Tu le paies au prix de la boutique ; il arrive dans la collection de la personne, qui l'équipe quand elle veut. On ne peut pas offrir un objet que la personne possède déjà.
+- La personne est prévenue en direct (« Untel t'a offert … »), ou à sa prochaine connexion, et retrouve tout dans l'**historique** de Boutique > Cadeaux. Un petit message de 100 caractères peut accompagner l'envoi (il passe par la modération).
+- **Les points et les objets sont virtuels et n'ont aucune valeur réelle.** Un envoi ne peut pas être annulé. Ne vends pas de points contre de l'argent : ce n'est pas prévu et c'est la porte ouverte aux arnaques.
+- **Garde-fous contre les abus** (comptes multiples qui se passent des points) : compte de plus de 24 h, plafond par envoi et par jour, pas d'envoi à soi-même, à une personne bloquée ou qui t'a bloqué, ni quand on est en sourdine. Tu peux ajouter des frais sur les virements avec `TRANSFER_FEE_PERCENT`.
+- **Admin** : tes points sont illimités, donc tes envois ne te coûtent rien et n'ont pas de limite (pratique pour récompenser quelqu'un). Admin > Journal liste les 100 derniers virements et cadeaux pour repérer les abus.
+- Nouveaux trophées : Généreux et Mécène.
+
 ### Polices
 Titres en **Playfair Display** (élégance dorée) et texte en **Inter** (lisibilité maximale sur écran, accents français inclus), chargées depuis Google Fonts. Si le chargement échoue, le site utilise les polices du système sans rien casser. Pour les changer : modifie le lien Google Fonts dans `public/index.html` et les variables `--serif` et `--sans` au début de `public/style.css`.
 
@@ -218,6 +228,10 @@ Service Render > **Environment** > **Add Environment Variable** > **Save changes
 | `BANNED_WORDS` | Non | `mot1,mot2` | Mots interdits en plus du dictionnaire, traités comme des insultes (aucun) |
 | `ALLOWED_WORDS` | Non | `mot1,mot2` | Mots à autoriser malgré le dictionnaire (aucun) |
 | `POINTS_DAILY_CAP` | Non | `200` | Plafond de points gagnés par jour et par personne (`200`) |
+| `TRANSFER_MAX` | Non | `500` | Points maximum par virement (`500`) |
+| `TRANSFER_DAILY_MAX` | Non | `1000` | Points maximum envoyés par jour et par personne, virements et valeur des cadeaux compris (`1000`) |
+| `TRANSFER_MIN_AGE_HOURS` | Non | `24` | Ancienneté minimale du compte pour envoyer des points ou des cadeaux, en heures (`24`) |
+| `TRANSFER_FEE_PERCENT` | Non | `5` | Frais sur les virements de points, en %, payés en plus par l'expéditeur (`0`) |
 | `S3_ENDPOINT` | Pour les vidéos | `https://s3.us-west-004.backblazeb2.com` | Adresse S3 du stockage |
 | `S3_BUCKET` | Pour les vidéos | `sigma-videos` | Nom du bucket |
 | `S3_ACCESS_KEY_ID` | Pour les vidéos | | Identifiant de la clé d'accès (keyID chez Backblaze) |
