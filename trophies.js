@@ -25,6 +25,10 @@ const TROPHIES = [
   { id: 'vid_5', name: 'Créateur de contenu', desc: 'Publie 5 vidéos', icon: '📹', tier: 'silver', metric: 'videos', goal: 5, reward: 50 },
   { id: 'vid_views_100', name: 'Succès d\'audience', desc: 'Cumule 100 vues sur tes vidéos', icon: '📈', tier: 'gold', metric: 'video_views', goal: 100, reward: 50 },
 
+  // Cadeaux
+  { id: 'gift_1', name: 'Généreux', desc: 'Envoie un cadeau ou un virement de points', icon: '🎁', tier: 'bronze', metric: 'gifts_sent', goal: 1, reward: 10 },
+  { id: 'gift_10', name: 'Mécène', desc: 'Envoie 10 cadeaux ou virements', icon: '💝', tier: 'gold', metric: 'gifts_sent', goal: 10, reward: 50 },
+
   // Boutique et points
   { id: 'buy_1', name: 'Premier achat', desc: 'Achète un objet dans la boutique', icon: '🛍️', tier: 'bronze', metric: 'owned', goal: 1, reward: 5 },
   { id: 'buy_10', name: 'Collectionneur', desc: 'Possède 10 objets', icon: '💎', tier: 'gold', metric: 'owned', goal: 10, reward: 50 },
