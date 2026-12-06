@@ -82,6 +82,7 @@
       <button data-t="bubble">Bulles</button>
       <button data-t="badge">Badges</button>
       <button data-t="frame">Cadres</button>
+      <button data-t="gifts">Cadeaux</button>
     </div>
     <div id="shopList" class="list grid"></div>
   </section>
@@ -138,6 +139,7 @@
   <header>
     <button id="chatBack" class="icon" aria-label="Retour">‹</button>
     <h2 id="chatName"></h2>
+    <button id="giftBtn" class="btn ghost small" hidden title="Envoyer un cadeau ou des points">🎁</button>
     <button id="blockBtn" class="btn ghost small" hidden>Bloquer</button>
     <button id="groupInfoBtn" class="btn ghost small" hidden>Infos</button>
   </header>
@@ -148,6 +150,28 @@
     <input id="msgInput" placeholder="Écris un message" autocomplete="off" maxlength="2000">
     <button class="btn">Envoyer</button>
   </form>
+</section>
+
+<section id="send" class="overlay" hidden>
+  <header>
+    <button id="sdBack" class="icon" aria-label="Retour">‹</button>
+    <h2>Envoyer un cadeau</h2>
+  </header>
+  <div class="scroll pad">
+    <div class="seg inline-seg" id="sdMode">
+      <button data-m="points" class="on">Virement de points</button>
+      <button data-m="gift">Offrir un objet</button>
+    </div>
+    <p id="sdInfo" class="muted small-text"></p>
+    <div id="sdTo" class="chips"></div>
+    <input id="sdSearch" placeholder="Chercher un pseudo…" autocomplete="off">
+    <div id="sdResults" class="list"></div>
+    <div id="sdPoints"><input id="sdAmount" type="number" min="1" step="1" inputmode="numeric" placeholder="Nombre de points"></div>
+    <div id="sdGift" hidden><select id="sdItem"></select></div>
+    <input id="sdNote" placeholder="Petit message (facultatif)" maxlength="100">
+    <button id="sdGo" class="btn">Envoyer</button>
+    <p class="muted small-text">Les points et les objets sont virtuels et n'ont aucune valeur réelle. Un envoi ne peut pas être annulé.</p>
+  </div>
 </section>
 
 <section id="player" class="overlay" hidden>
