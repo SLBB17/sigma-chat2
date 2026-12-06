@@ -395,6 +395,7 @@ async function getStats(userId) {
       (SELECT COUNT(*) FROM contacts c WHERE c.user_id=u.id)::int AS contacts,
       (SELECT COUNT(*) FROM user_cosmetics x WHERE x.user_id=u.id)::int AS owned,
       (SELECT COUNT(*) FROM study_log sl WHERE sl.user_id=u.id)::int AS studied,
+      (SELECT COUNT(*) FROM transfers t WHERE t.sender_id=u.id)::int AS gifts_sent,
       (SELECT COUNT(*) FROM videos v WHERE v.owner_id=u.id AND v.status='published')::int AS videos,
       COALESCE((SELECT SUM(v.views) FROM videos v WHERE v.owner_id=u.id AND v.status='published'), 0)::int AS video_views,
       GREATEST(0, (CURRENT_DATE - u.created_at::date))::int AS days,
@@ -445,8 +446,10 @@ app.get('/api/shop', auth, wrap(async (req, res) => {
     `SELECT points, CASE WHEN points_day = CURRENT_DATE THEN points_today ELSE 0 END AS today,
             eq_name, eq_bubble, eq_badge, eq_frame FROM users WHERE id=$1`, [req.user.id])).rows[0];
   const owned = (await pool.query('SELECT item_id FROM user_cosmetics WHERE user_id=$1', [req.user.id])).rows.map((r) => r.item_id);
+  const unseen = (await pool.query('SELECT COUNT(*)::int AS n FROM transfers WHERE receiver_id=$1 AND NOT seen', [req.user.id])).rows[0].n;
   res.json({
     points: u.points, today: u.today, cap: cos.DAILY_CAP, owned, catalog: cos.CATALOG, unlimited: !!req.user.is_admin,
+    unseen, transfer: { max: TR.max, dailyMax: TR.dailyMax, feePercent: TR.feePercent, minAgeHours: TR.minAgeHours, sentToday: await sentToday(req.user.id) },
     equipped: { name: u.eq_name, bubble: u.eq_bubble, badge: u.eq_badge, frame: u.eq_frame }
   });
 }));
@@ -845,6 +848,116 @@ app.delete('/api/admin/videos/:id', ...admin, wrap(async (req, res) => {
   await deleteVideos('id=$1', [id]);
   await pool.query("UPDATE reports SET status='resolved' WHERE type='video' AND target_id=$1", [id]);
   res.json({ ok: true });
+}));
+
+/* ---------- Virements de points et cadeaux ----------
+   Ce sont des points VIRTUELS du site, sans valeur réelle. Garde-fous : compte de plus de 24 h, plafond par envoi et par jour,
+   pas d'envoi à soi-même ni à quelqu'un qui a bloqué l'expéditeur (ou que l'expéditeur a bloqué), note filtrée par la modération.
+   L'administrateur a des points illimités : ses envois ne coûtent rien et n'ont pas de limite. */
+const TR = {
+  max: numEnv('TRANSFER_MAX', 500),                       // points par virement
+  dailyMax: numEnv('TRANSFER_DAILY_MAX', 1000),           // points envoyés (virements + valeur des cadeaux) par jour
+  minAgeHours: process.env.TRANSFER_MIN_AGE_HOURS === undefined ? 24 : Math.max(0, Number(process.env.TRANSFER_MIN_AGE_HOURS) || 0),
+  feePercent: Math.min(50, Math.max(0, Number(process.env.TRANSFER_FEE_PERCENT) || 0)) // frais sur les virements, payés en plus par l'expéditeur
+};
+const sentToday = async (userId) => (await pool.query(
+  "SELECT COALESCE(SUM(amount + fee), 0)::int AS n FROM transfers WHERE sender_id=$1 AND created_at > now() - interval '1 day'", [userId])).rows[0].n;
+
+async function transferGuard(req, res, toId, noteRaw) { // renvoie le destinataire, ou null après avoir répondu à l'erreur
+  const fail = (code, error) => { res.status(code).json({ error }); return null; };
+  if (req.user.muted) return fail(400, 'Tu es en sourdine : tu ne peux pas envoyer de cadeau pour le moment.');
+  if (!toId || toId === req.user.id) return fail(400, 'Choisis une autre personne.');
+  const to = (await pool.query('SELECT id, username, banned FROM users WHERE id=$1', [toId])).rows[0];
+  if (!to || to.banned) return fail(404, 'Utilisateur introuvable.');
+  const blocked = await pool.query(
+    'SELECT 1 FROM blocks WHERE (blocker_id=$1 AND blocked_id=$2) OR (blocker_id=$2 AND blocked_id=$1)', [req.user.id, toId]);
+  if (blocked.rows[0]) return fail(400, 'Impossible d\'envoyer quelque chose à cette personne.');
+  if (!req.user.is_admin) {
+    const me = (await pool.query("SELECT created_at > now() - ($1 * interval '1 hour') AS too_new FROM users WHERE id=$2", [TR.minAgeHours, req.user.id])).rows[0];
+    if (me.too_new) return fail(400, 'Ton compte doit avoir au moins ' + TR.minAgeHours + ' h pour envoyer des points ou des cadeaux.');
+    if (noteRaw && mod.analyze(noteRaw, 'chat')) return fail(400, 'Ton message contient un langage interdit.');
+  }
+  return to;
+}
+const cleanNote = (v) => String(v || '').trim().slice(0, 100);
+
+app.post('/api/transfers/points', auth, wrap(async (req, res) => {
+  const note = cleanNote(req.body.message);
+  const toId = parseInt(req.body.toUserId, 10);
+  const amount = Math.floor(Number(req.body.amount));
+  if (!(amount >= 1)) return res.status(400).json({ error: 'Indique un nombre de points (1 minimum).' });
+  if (!req.user.is_admin && amount > TR.max) return res.status(400).json({ error: 'Maximum ' + TR.max + ' points par virement.' });
+  const to = await transferGuard(req, res, toId, note);
+  if (!to) return;
+  const fee = req.user.is_admin ? 0 : Math.floor((amount * TR.feePercent) / 100);
+  const out = await tx(async (client) => {
+    const ids = [req.user.id, toId].sort((a, b) => a - b); // même ordre de verrouillage partout : pas d'interblocage
+    const rows = (await client.query('SELECT id, points FROM users WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [ids])).rows;
+    const mine = rows.find((r) => r.id === req.user.id);
+    if (!req.user.is_admin) {
+      const sent = (await client.query("SELECT COALESCE(SUM(amount + fee), 0)::int AS n FROM transfers WHERE sender_id=$1 AND created_at > now() - interval '1 day'", [req.user.id])).rows[0].n;
+      if (sent + amount + fee > TR.dailyMax) return { error: 'Limite quotidienne : ' + TR.dailyMax + ' points par jour (déjà envoyé : ' + sent + ').' };
+      if (mine.points < amount + fee) return { error: 'Pas assez de points.' };
+      await client.query('UPDATE users SET points = points - $1 WHERE id=$2', [amount + fee, req.user.id]);
+    }
+    const r = await client.query('UPDATE users SET points = points + $1 WHERE id=$2 RETURNING points', [amount, toId]);
+    await client.query("INSERT INTO transfers(sender_id, receiver_id, kind, amount, fee, message) VALUES($1,$2,'points',$3,$4,$5)", [req.user.id, toId, amount, fee, note]);
+    return { points: req.user.is_admin ? mine.points : mine.points - amount - fee, toPoints: r.rows[0].points };
+  });
+  if (out.error) return res.status(400).json({ error: out.error });
+  io.to('u:' + toId).emit('received', { kind: 'points', from_name: req.user.username, amount, message: note, points: out.toPoints });
+  checkSoon(req.user.id);
+  res.json({ ok: true, points: out.points, sentToday: await sentToday(req.user.id), to: to.username, fee });
+}));
+
+app.post('/api/transfers/gift', auth, wrap(async (req, res) => {
+  const note = cleanNote(req.body.message);
+  const toId = parseInt(req.body.toUserId, 10);
+  const item = cos.byId[(req.body || {}).itemId];
+  if (!item || item.price <= 0) return res.status(400).json({ error: 'Objet inconnu.' });
+  const to = await transferGuard(req, res, toId, note);
+  if (!to) return;
+  const out = await tx(async (client) => {
+    const ids = [req.user.id, toId].sort((a, b) => a - b);
+    const rows = (await client.query('SELECT id, points FROM users WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [ids])).rows;
+    const mine = rows.find((r) => r.id === req.user.id);
+    const has = await client.query('SELECT 1 FROM user_cosmetics WHERE user_id=$1 AND item_id=$2', [toId, item.id]);
+    if (has.rows[0]) return { error: to.username + ' possède déjà cet objet.' };
+    if (!req.user.is_admin) {
+      const sent = (await client.query("SELECT COALESCE(SUM(amount + fee), 0)::int AS n FROM transfers WHERE sender_id=$1 AND created_at > now() - interval '1 day'", [req.user.id])).rows[0].n;
+      if (sent + item.price > TR.dailyMax) return { error: 'Limite quotidienne : ' + TR.dailyMax + ' points par jour (déjà envoyé : ' + sent + ').' };
+      if (mine.points < item.price) return { error: 'Pas assez de points.' };
+      await client.query('UPDATE users SET points = points - $1 WHERE id=$2', [item.price, req.user.id]);
+    }
+    await client.query('INSERT INTO user_cosmetics(user_id, item_id) VALUES($1,$2)', [toId, item.id]);
+    await client.query("INSERT INTO transfers(sender_id, receiver_id, kind, amount, item_id, message) VALUES($1,$2,'gift',$3,$4,$5)", [req.user.id, toId, item.price, item.id, note]);
+    return { points: req.user.is_admin ? mine.points : mine.points - item.price, toPoints: rows.find((r) => r.id === toId).points };
+  });
+  if (out.error) return res.status(400).json({ error: out.error });
+  io.to('u:' + toId).emit('received', { kind: 'gift', from_name: req.user.username, item_id: item.id, amount: item.price, message: note, points: out.toPoints });
+  checkSoon(req.user.id); checkSoon(toId);
+  res.json({ ok: true, points: out.points, sentToday: await sentToday(req.user.id), to: to.username });
+}));
+
+app.get('/api/transfers', auth, wrap(async (req, res) => {
+  const r = await pool.query(
+    `SELECT t.id, t.kind, t.amount, t.fee, t.item_id, t.message, t.seen, t.created_at, t.sender_id, t.receiver_id,
+      su.username AS sender_name, ru.username AS receiver_name
+     FROM transfers t JOIN users su ON su.id=t.sender_id JOIN users ru ON ru.id=t.receiver_id
+     WHERE t.sender_id=$1 OR t.receiver_id=$1 ORDER BY t.id DESC LIMIT 50`, [req.user.id]);
+  res.json(r.rows);
+}));
+
+app.post('/api/transfers/seen', auth, wrap(async (req, res) => {
+  await pool.query('UPDATE transfers SET seen=true WHERE receiver_id=$1 AND NOT seen', [req.user.id]);
+  res.json({ ok: true });
+}));
+
+app.get('/api/admin/transfers', ...admin, wrap(async (req, res) => { // pour repérer les abus (comptes multiples, etc.)
+  const r = await pool.query(
+    `SELECT t.id, t.kind, t.amount, t.fee, t.item_id, t.message, t.created_at, su.username AS sender_name, ru.username AS receiver_name
+     FROM transfers t JOIN users su ON su.id=t.sender_id JOIN users ru ON ru.id=t.receiver_id ORDER BY t.id DESC LIMIT 100`);
+  res.json(r.rows);
 }));
 
 /* ---------- Signalements ---------- */
