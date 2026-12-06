@@ -181,7 +181,7 @@ header {
   #chatBack { display: none; }
   #chatEmpty { display: grid; place-items: center; position: fixed; inset: 0 0 0 calc(var(--side) + var(--list)); color: var(--muted); font-family: var(--serif); font-size: 1.2rem; border-left: 1px solid var(--line); }
   .msg { max-width: 65%; }
-  #editor, #study, #groupNew, #groupInfo, #player, #upload {
+  #editor, #study, #groupNew, #groupInfo, #player, #upload, #send {
     inset: 4vh auto 4vh 50%; transform: translateX(-50%); width: min(720px, 92vw); max-width: none; margin: 0;
     border: 1px solid var(--gold-soft); border-radius: 16px; overflow: hidden; box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .75);
   }
@@ -286,3 +286,8 @@ select { background: var(--surface); border: 1px solid var(--line); border-radiu
 .vthumb img { width: 100%; height: 100%; object-fit: cover; }
 .embed { aspect-ratio: 16 / 9; background: #000; }
 .embed iframe { width: 100%; height: 100%; border: 0; }
+
+/* ===== Cadeaux et virements ===== */
+#sdAmount, #sdItem, #sdNote { width: 100%; margin-bottom: .6rem; }
+#sdItem { padding: .8rem 1rem; }
+.ticon.on { filter: none; opacity: 1; font-size: 1.6rem; }
