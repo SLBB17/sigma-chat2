@@ -8,7 +8,7 @@ let me = null, socket = null, chatWith = null, lastConvs = [];
 let sigma = false, registerMode = false, deckView = 'public', editingId = null, shopType = 'name';
 let study = { cards: [], i: 0, flipped: false };
 const CAT = {}; // catalogue de cosmétiques : id -> objet
-let shop = { points: 0, today: 0, cap: 0, equipped: {}, owned: new Set(), catalog: [], unlimited: false };
+let shop = { points: 0, today: 0, cap: 0, equipped: {}, owned: new Set(), catalog: [], unlimited: false, unseen: 0, transfer: {} };
 
 function toast(m) {
   const t = $('#toast');
@@ -72,7 +72,7 @@ const avatarHTML = (username, o = {}, cls = '') =>
 async function loadShop() {
   const s = await api('/shop');
   s.catalog.forEach((i) => (CAT[i.id] = i));
-  shop = { points: s.points, today: s.today, cap: s.cap, equipped: s.equipped, owned: new Set(s.owned), catalog: s.catalog, unlimited: !!s.unlimited };
+  shop = { points: s.points, today: s.today, cap: s.cap, equipped: s.equipped, owned: new Set(s.owned), catalog: s.catalog, unlimited: !!s.unlimited, unseen: s.unseen || 0, transfer: s.transfer || {} };
   updatePoints();
 }
 function updatePoints() {
@@ -124,6 +124,7 @@ async function boot() {
 async function start() {
   me = await api('/me');
   await loadShop();
+  if (shop.unseen) setTimeout(() => toast('🎁 Tu as reçu ' + shop.unseen + ' cadeau(x) ou virement(s) : Boutique > Cadeaux'), 1200);
   $('#auth').hidden = true; $('#app').hidden = false;
   $('#adminTabBtn').hidden = !me.is_admin;
   connect(); showTab('chats'); loadBanners();
@@ -165,6 +166,13 @@ function connect() {
     if (!$('#tab-chats').hidden) loadConvs();
   });
   socket.on('blocked', (b) => toast(b.reason));
+  socket.on('received', (e) => { // cadeau ou virement reçu
+    shop.points = e.points; shop.unseen++; updatePoints();
+    if (e.kind === 'gift') shop.owned.add(e.item_id);
+    const what = e.kind === 'gift' ? 't\'a offert « ' + ((CAT[e.item_id] || {}).name || 'un objet') + ' »' : 't\'a envoyé ' + e.amount + ' points';
+    toast('🎁 ' + e.from_name + ' ' + what + (e.message ? ' : ' + e.message : ''));
+    if (!$('#tab-shop').hidden) renderShop();
+  });
   socket.on('announce', () => { loadBanners(); toast('📢 Nouvelle annonce'); });
   socket.on('announce_removed', () => loadBanners());
   socket.on('sound', (e) => {
@@ -238,6 +246,7 @@ function renderChatHeader() {
   $('#chatName').innerHTML = g ? esc(chatWith.name) + ' <span class="muted small-text">' + chatWith.members.length + ' membres</span>' : nameHTML(chatWith.username, chatWith);
   $('#groupInfoBtn').hidden = !g;
   $('#blockBtn').hidden = g;
+  $('#giftBtn').hidden = g;
 }
 $('#blockBtn').onclick = safe(async () => {
   if (!chatWith || chatWith.kind !== 'user') return;
@@ -400,6 +409,7 @@ function previewHTML(item) {
   return avatarHTML(me.username, { eq_frame: item.id });
 }
 function renderShop() {
+  if (shopType === 'gifts') return renderGifts();
   const items = shop.catalog.filter((i) => i.type === shopType);
   $('#shopList').innerHTML = items.map((i) => {
     const owned = i.price === 0 || shop.owned.has(i.id);
@@ -409,8 +419,9 @@ function renderShop() {
       : `<button class="btn small" data-buy="${i.id}" ${!shop.unlimited && shop.points < i.price ? 'disabled title="Pas assez de points"' : ''}>Acheter</button>`;
     return `<div class="row deck shopitem"><div class="prev">${previewHTML(i)}</div>
       <div class="top"><div class="grow"><div class="name">${esc(i.name)}</div>
-      <div class="sub">${owned ? (on ? 'Équipé' : 'Possédé') : shop.unlimited ? 'Gratuit pour toi' : '◆ ' + i.price + ' points'}</div></div>${btn}</div></div>`;
+      <div class="sub">${owned ? (on ? 'Équipé' : 'Possédé') : shop.unlimited ? 'Gratuit pour toi' : '◆ ' + i.price + ' points'}</div></div>${btn}${i.price > 0 ? `<button class="btn small ghost" data-gift="${i.id}">Offrir</button>` : ''}</div></div>`;
   }).join('');
+  $$('[data-gift]').forEach((b) => (b.onclick = () => openSend({ mode: 'gift', itemId: b.dataset.gift })));
   $$('[data-buy]').forEach((b) => (b.onclick = safe(async () => {
     const r = await api('/shop/buy', 'POST', { itemId: b.dataset.buy });
     shop.points = r.points; shop.owned.add(b.dataset.buy);
@@ -423,6 +434,84 @@ function renderShop() {
     renderShop(); toast(off ? 'Objet retiré' : 'Objet équipé');
   })));
 }
+
+/* ---------- Cadeaux et virements ---------- */
+const TYPE_LABEL = { name: 'Pseudo', bubble: 'Bulle', badge: 'Badge', frame: 'Cadre' };
+const sd = { to: null, mode: 'points' };
+
+async function renderGifts() {
+  const t = shop.transfer || {};
+  $('#shopList').innerHTML = `
+    <div class="row deck full"><div class="grow"><div class="name">Envoyer à quelqu'un</div>
+      <div class="sub wrap">${shop.unlimited ? 'Points illimités : tes envois ne coûtent rien et n\'ont pas de limite.'
+        : 'Maximum ' + t.max + ' points par virement et ' + t.dailyMax + ' points par jour (déjà envoyé aujourd\'hui : ' + t.sentToday + ').'
+          + (t.feePercent ? ' Frais de virement : ' + t.feePercent + ' %.' : '') + ' Compte de plus de ' + t.minAgeHours + ' h requis.'}</div>
+      <div class="inline"><button class="btn small" id="gfPoints">Virement de points</button>
+      <button class="btn small ghost" id="gfItem">Offrir un objet</button></div></div></div>
+    <div id="gfHistory" class="full"></div>`;
+  $('#gfPoints').onclick = () => openSend({ mode: 'points' });
+  $('#gfItem').onclick = () => openSend({ mode: 'gift' });
+  try {
+    const list = await api('/transfers');
+    const had = shop.unseen;
+    $('#gfHistory').innerHTML = '<h3 class="sect">Historique</h3>' + (list.length ? list.map((x) => {
+      const mine = x.sender_id === me.id;
+      const what = x.kind === 'gift' ? '« ' + esc((CAT[x.item_id] || {}).name || x.item_id) + ' »' : x.amount + ' points';
+      const who = mine ? 'Tu as envoyé ' + what + ' à ' + esc(x.receiver_name) + (x.fee ? ' (+' + x.fee + ' de frais)' : '')
+                       : esc(x.sender_name) + ' t\'a envoyé ' + what;
+      return `<div class="row static"><div class="ticon on">${x.kind === 'gift' ? '🎁' : '◆'}</div><div class="grow"><div class="name">${who}</div>
+        ${x.message ? `<div class="sub wrap">« ${esc(x.message)} »</div>` : ''}<div class="sub">${new Date(x.created_at).toLocaleString('fr-FR')}</div></div>
+        ${!mine && !x.seen ? '<span class="tag">Nouveau</span>' : ''}</div>`;
+    }).join('') : '<p class="empty">Aucun cadeau ni virement pour l\'instant.</p>');
+    if (had) { await api('/transfers/seen', 'POST'); shop.unseen = 0; }
+  } catch (e) { toast(e.message); }
+}
+
+function renderSend() {
+  const t = shop.transfer || {};
+  $$('#sdMode button').forEach((x) => x.classList.toggle('on', x.dataset.m === sd.mode));
+  $('#sdPoints').hidden = sd.mode !== 'points'; $('#sdGift').hidden = sd.mode !== 'gift';
+  $('#sdTo').innerHTML = sd.to ? `<button class="chip" id="sdClear">Pour : ${esc(sd.to.username)} ×</button>` : '';
+  if (sd.to) $('#sdClear').onclick = () => { sd.to = null; renderSend(); };
+  $('#sdSearch').hidden = !!sd.to; $('#sdResults').hidden = !!sd.to;
+  $('#sdInfo').textContent = shop.unlimited ? 'Points illimités : cet envoi ne te coûte rien.'
+    : (sd.mode === 'points' ? 'Maximum ' + t.max + ' points par virement' + (t.feePercent ? ', ' + t.feePercent + ' % de frais en plus' : '') + '. '
+      : 'L\'objet est payé au prix de la boutique. ') + 'Tu as ' + shop.points + ' points ; limite du jour : ' + Math.max(0, t.dailyMax - t.sentToday) + ' points restants.';
+}
+function openSend({ mode = 'points', itemId = null, to = null } = {}) {
+  sd.mode = mode; sd.to = to;
+  $('#sdItem').innerHTML = shop.catalog.filter((i) => i.price > 0)
+    .map((i) => `<option value="${i.id}">${TYPE_LABEL[i.type]} · ${esc(i.name)} (${i.price} pts)</option>`).join('');
+  if (itemId) $('#sdItem').value = itemId;
+  $('#sdSearch').value = ''; $('#sdResults').innerHTML = ''; $('#sdAmount').value = ''; $('#sdNote').value = '';
+  renderSend();
+  $('#send').hidden = false;
+}
+$$('#sdMode button').forEach((b) => (b.onclick = () => { sd.mode = b.dataset.m; renderSend(); }));
+debounceSearch($('#sdSearch'), (users) => {
+  if (!users) { $('#sdResults').innerHTML = ''; return; }
+  $('#sdResults').innerHTML = userRows(users, 'Envoyer à cette personne');
+  $$('#sdResults .row').forEach((r) => (r.onclick = () => {
+    sd.to = users.find((u) => String(u.id) === r.dataset.id); renderSend();
+  }));
+});
+$('#sdBack').onclick = () => ($('#send').hidden = true);
+$('#giftBtn').onclick = () => { if (chatWith && chatWith.kind === 'user') openSend({ to: chatWith }); };
+$('#sdGo').onclick = safe(async () => {
+  if (!sd.to) throw new Error('Choisis une personne');
+  $('#sdGo').disabled = true;
+  try {
+    const note = $('#sdNote').value;
+    const r = sd.mode === 'points'
+      ? await api('/transfers/points', 'POST', { toUserId: sd.to.id, amount: Number($('#sdAmount').value), message: note })
+      : await api('/transfers/gift', 'POST', { toUserId: sd.to.id, itemId: $('#sdItem').value, message: note });
+    shop.points = r.points; shop.transfer.sentToday = r.sentToday; updatePoints();
+    toast(sd.mode === 'points' ? 'Virement envoyé à ' + r.to : 'Cadeau offert à ' + r.to + ' !');
+    if (chatWith && chatWith.kind === 'user' && chatWith.id === sd.to.id) sysLine('🎁 Tu as envoyé un ' + (sd.mode === 'points' ? 'virement' : 'cadeau') + ' à ' + r.to);
+    $('#send').hidden = true;
+    if (!$('#tab-shop').hidden) renderShop();
+  } finally { $('#sdGo').disabled = false; }
+});
 
 /* ---------- Profil ---------- */
 function renderProfile() {
@@ -977,12 +1066,17 @@ const loadAdmin = safe(async () => {
       return api('/admin/users/' + d.id, 'DELETE');
     }));
   } else {
-    const list = await api('/admin/log');
-    box.innerHTML = list.length ? list.map((l) => `
+    const [list, tr] = await Promise.all([api('/admin/log'), api('/admin/transfers')]);
+    box.innerHTML = '<h3 class="sect full">Infractions</h3>' + (list.length ? list.map((l) => `
       <div class="row"><div class="grow"><div class="name">${esc(l.username || 'compte supprimé')} : ${esc(l.kind)}</div>
       <div class="sub wrap">${esc(l.detail)}</div>
       <div class="sub">${new Date(l.created_at).toLocaleString('fr-FR')}</div></div></div>`).join('')
-      : '<p class="empty">Aucune infraction détectée.</p>';
+      : '<p class="empty">Aucune infraction détectée.</p>')
+      + '<h3 class="sect full">Derniers virements et cadeaux</h3>' + (tr.length ? tr.map((t) => `
+      <div class="row"><div class="grow"><div class="name">${esc(t.sender_name)} → ${esc(t.receiver_name)}</div>
+      <div class="sub wrap">${t.kind === 'gift' ? 'Cadeau : ' + esc((CAT[t.item_id] || {}).name || t.item_id) + ' (' + t.amount + ' pts)' : t.amount + ' points' + (t.fee ? ' (+' + t.fee + ' de frais)' : '')}${t.message ? ' · « ' + esc(t.message) + ' »' : ''}</div>
+      <div class="sub">${new Date(t.created_at).toLocaleString('fr-FR')}</div></div></div>`).join('')
+      : '<p class="empty">Aucun échange.</p>');
   }
 });
 
