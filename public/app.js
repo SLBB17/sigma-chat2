@@ -5,7 +5,7 @@ const hm = (d) => new Date(d).toLocaleTimeString('fr-FR', { hour: '2-digit', min
 
 let token = localStorage.getItem('token');
 let me = null, socket = null, chatWith = null, lastConvs = [];
-let sigma = false, registerMode = false, deckView = 'public', editingId = null, shopType = 'name';
+let appCfg = {}, sigma = false, registerMode = false, deckView = 'public', editingId = null, shopType = 'name';
 let study = { cards: [], i: 0, flipped: false };
 const CAT = {}; // catalogue de cosmétiques : id -> objet
 let shop = { points: 0, today: 0, cap: 0, equipped: {}, owned: new Set(), catalog: [], unlimited: false, unseen: 0, transfer: {} };
@@ -59,6 +59,45 @@ function sysLine(text) {
   $('#msgs').append(div); $('#msgs').scrollTop = 1e9;
 }
 
+/* ---------- Images dans les discussions ---------- */
+const imgCache = new Map(); // id -> promesse d'une adresse locale (l'image est téléchargée avec ton jeton de connexion)
+function fetchImage(id) {
+  if (!imgCache.has(id)) {
+    imgCache.set(id, fetch('/api/images/' + id, { headers: { Authorization: 'Bearer ' + token } })
+      .then(async (r) => { if (!r.ok) throw new Error('indisponible'); return URL.createObjectURL(await r.blob()); }));
+  }
+  return imgCache.get(id);
+}
+function openLightbox(url) { $('#lbImg').src = url; $('#lightbox').hidden = false; }
+$('#lightbox').onclick = () => { $('#lightbox').hidden = true; $('#lbImg').removeAttribute('src'); };
+function loadMsgImage(img, id) {
+  img.onload = () => { $('#msgs').scrollTop = 1e9; };
+  fetchImage(id).then((u) => { img.src = u; img.onclick = () => openLightbox(u); })
+    .catch(() => { imgCache.delete(id); img.parentElement.innerHTML = '<span class="sub">Image expirée ou indisponible</span>'; });
+}
+async function compressImage(file, maxKb) { // réduit à 1280 px et recompresse en JPEG (retire aussi la localisation GPS)
+  if (!/^image\//.test(file.type)) throw new Error('Ce fichier n\'est pas une image.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const i = new Image();
+      i.onload = () => resolve(i);
+      i.onerror = () => reject(new Error('Image illisible (essaie un JPEG, un PNG ou un WebP).'));
+      i.src = url;
+    });
+    const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(img.naturalWidth * scale)); c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+    const g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+    for (const q of [0.85, 0.72, 0.6, 0.45]) {
+      const blob = await new Promise((resolve) => c.toBlob(resolve, 'image/jpeg', q));
+      if (blob && blob.size <= maxKb * 1024) return blob;
+    }
+    throw new Error('Image trop lourde, même après compression.');
+  } finally { URL.revokeObjectURL(url); }
+}
+
 /* ---------- Cosmétiques (affichage) ---------- */
 const styleOf = (id) => (id && CAT[id] && CAT[id].css) || '';
 const myLook = () => ({ eq_name: shop.equipped.name, eq_bubble: shop.equipped.bubble, eq_badge: shop.equipped.badge, eq_frame: shop.equipped.frame });
@@ -101,6 +140,7 @@ $('#authPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#a
 
 function logout() {
   token = null; me = null; chatWith = null; localStorage.removeItem('token');
+  imgCache.forEach((p) => p.then((u) => URL.revokeObjectURL(u)).catch(() => {})); imgCache.clear();
   if (socket) socket.disconnect();
   $('#adminTabBtn').hidden = true;
   $('#banners').innerHTML = ''; sizeBanners();
@@ -111,7 +151,8 @@ function logout() {
 
 async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-  sigma = (await fetch('/api/config').then((r) => r.json()).catch(() => ({}))).sigma;
+  appCfg = await fetch('/api/config').then((r) => r.json()).catch(() => ({}));
+  sigma = !!appCfg.sigma;
   if (sigma) {
     $('#switch').hidden = true;
     $('#authHint').textContent = 'Connecte-toi avec ton compte Sigma Exchange.';
@@ -275,7 +316,9 @@ function addMsg(m) {
   const bub = styleOf(m.eq_bubble);
   if (bub) div.setAttribute('style', bub);
   const who = chatWith && chatWith.kind === 'group' && !mine ? `<div class="who">${nameHTML(m.sender_name, m)}</div>` : '';
-  div.innerHTML = who + esc(m.body) + '<time>' + hm(m.created_at) + '</time>';
+  const hasImg = !!m.image_id;
+  div.innerHTML = who + (hasImg ? '<div class="mimg"><img alt="Photo envoyée"></div>' : '') + esc(hasImg && m.body === '📷 Photo' ? '' : m.body) + '<time>' + hm(m.created_at) + '</time>';
+  if (hasImg) loadMsgImage($('img', div), m.image_id);
   if (!mine) {
     const b = document.createElement('button');
     b.className = 'rep'; b.textContent = 'Signaler';
@@ -306,6 +349,20 @@ $$('#soundPanel .snd').forEach((b) => (b.onclick = () => {
   socket.emit('sound', chatWith.kind === 'group' ? { group_id: chatWith.id, sound: b.dataset.s } : { to: chatWith.id, sound: b.dataset.s });
   $('#soundPanel').hidden = true;
 }));
+$('#imgBtn').onclick = () => $('#imgFile').click();
+$('#imgFile').onchange = safe(async () => {
+  const file = $('#imgFile').files[0];
+  $('#imgFile').value = '';
+  if (!file || !chatWith) return;
+  toast('Envoi de l\'image…');
+  const blob = await compressImage(file, appCfg.imageMaxKb || 1500);
+  const r = await fetch('/api/images', { method: 'POST', headers: { 'Content-Type': 'image/jpeg', Authorization: 'Bearer ' + token }, body: blob });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || 'Envoi impossible');
+  const caption = $('#msgInput').value.trim(); $('#msgInput').value = '';
+  if (chatWith.kind === 'group') socket.emit('group_message', { group_id: chatWith.id, body: caption, image_id: d.id });
+  else socket.emit('message', { to: chatWith.id, body: caption, image_id: d.id });
+});
 $('#chatBack').onclick = () => { chatWith = null; $('#chat').hidden = true; $('#groupInfo').hidden = true; loadConvs(); };
 $('#sendForm').onsubmit = (e) => {
   e.preventDefault();
@@ -928,7 +985,7 @@ const adminAct = (btn, fn) => (btn.onclick = safe(async () => {
 const loadAdmin = safe(async () => {
   const st = await api('/admin/stats');
   $('#adminStats').textContent = st.users + ' comptes, ' + st.messages + ' messages, ' + st.decks + ' séries, ' +
-    st.reports + ' signalement(s) ouvert(s), ' + st.banned + ' banni(s), ' + st.pending_videos + ' vidéo(s) à valider';
+    st.reports + ' signalement(s) ouvert(s), ' + st.banned + ' banni(s), ' + st.pending_videos + ' vidéo(s) à valider, ' + st.image_mb + ' Mo d\'images stockées';
   const box = $('#adminList');
   if (adminView === 'reports') {
     const list = await api('/admin/reports');
@@ -936,6 +993,7 @@ const loadAdmin = safe(async () => {
       <div class="row deck"><div class="grow">
         <div class="name">${r.type === 'deck' ? 'Série' : r.type === 'video' ? 'Vidéo' : 'Message'} de ${esc(r.target_name)}</div>
         <div class="sub wrap">${esc(r.snippet)}</div>
+        ${(r.snippet.match(/\[image #(\d+)\]/) || [])[1] ? `<button class="mini" data-rimg="${(r.snippet.match(/\[image #(\d+)\]/) || [])[1]}">Voir l'image</button>` : ''}
         <div class="sub">signalé par ${esc(r.reporter_name)}</div></div>
         <div class="acts">
           <button data-a="dismiss" data-id="${r.id}">Ignorer</button>
@@ -943,6 +1001,7 @@ const loadAdmin = safe(async () => {
           ${r.type === 'video' ? `<button class="del" data-a="delete_video" data-id="${r.id}" data-confirm="Supprimer cette vidéo ?">Supprimer la vidéo</button>` : ''}
           <button class="del" data-a="ban" data-id="${r.id}" data-confirm="Bannir l'auteur ?">Bannir l'auteur</button>
         </div></div>`).join('') : '<p class="empty">Aucun signalement ouvert.</p>';
+    $$('[data-rimg]', box).forEach((b) => (b.onclick = safe(async () => { openLightbox(await fetchImage(Number(b.dataset.rimg))); })));
     $$('[data-a]', box).forEach((b) => adminAct(b, (d) => api('/admin/reports/' + d.id + '/resolve', 'POST', { action: d.a })));
   } else if (adminView === 'videos') {
     const list = await api('/admin/videos');
