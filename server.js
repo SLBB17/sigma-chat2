@@ -85,7 +85,7 @@ async function deckIssue(user, d) {
 }
 
 app.get('/health', (req, res) => res.send('ok'));
-app.get('/api/config', (req, res) => res.json({ sigma: !!SIGMA_LOGIN_URL }));
+app.get('/api/config', (req, res) => res.json({ sigma: !!SIGMA_LOGIN_URL, imageMaxKb: IMG.maxKb }));
 
 /* ---------- Connexion via Sigma Exchange (option B) ----------
    Sigma Chat envoie l'identifiant et le mot de passe à la route de connexion
@@ -224,9 +224,9 @@ app.delete('/api/blocks/:id', auth, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-const MSG_SELECT = `SELECT m.id, m.sender_id, m.receiver_id, m.body, m.created_at, u.username AS sender_name,
+const MSG_SELECT = `SELECT m.id, m.sender_id, m.receiver_id, m.body, m.image_id, m.created_at, u.username AS sender_name,
   u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM messages m JOIN users u ON u.id=m.sender_id`;
-const GMSG_SELECT = `SELECT gm.id, gm.group_id, gm.sender_id, gm.body, gm.created_at, u.username AS sender_name,
+const GMSG_SELECT = `SELECT gm.id, gm.group_id, gm.sender_id, gm.body, gm.image_id, gm.created_at, u.username AS sender_name,
   u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM chat_group_messages gm JOIN users u ON u.id=gm.sender_id`;
 
 app.get('/api/conversations', auth, wrap(async (req, res) => {
@@ -960,6 +960,77 @@ app.get('/api/admin/transfers', ...admin, wrap(async (req, res) => { // pour rep
   res.json(r.rows);
 }));
 
+/* ---------- Images dans les discussions ----------
+   Le navigateur réduit et recompresse l'image en JPEG (ce qui retire aussi les données de localisation), puis l'envoie ici.
+   Elle est stockée dans PostgreSQL : aucun service payant à ajouter. Elle n'est visible que par les personnes de la discussion (et les admins). */
+const IMG = {
+  maxKb: numEnv('IMAGE_MAX_KB', 1500),            // poids maximum d'une image envoyée
+  dailyLimit: numEnv('IMAGE_DAILY_LIMIT', 20),    // images par jour et par personne
+  quotaMb: numEnv('IMAGE_QUOTA_MB', 20),          // espace total par personne
+  minAgeHours: process.env.IMAGE_MIN_AGE_HOURS === undefined ? 1 : Math.max(0, Number(process.env.IMAGE_MIN_AGE_HOURS) || 0),
+  retentionDays: process.env.IMAGE_RETENTION_DAYS === undefined ? 14 : Math.max(0, Number(process.env.IMAGE_RETENTION_DAYS) || 0) // 0 = pour toujours
+};
+
+function detectImage(buf) { // on ne se fie pas à ce que dit le navigateur : on lit les premiers octets du fichier
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.slice(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (buf.slice(0, 4).toString('latin1') === 'RIFF' && buf.slice(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+app.post('/api/images', auth, express.raw({ type: ['image/jpeg', 'image/png', 'image/webp'], limit: '3mb' }), wrap(async (req, res) => {
+  if (req.user.muted) return res.status(400).json({ error: 'Tu es en sourdine : tu ne peux pas envoyer d\'image pour le moment.' });
+  const mime = detectImage(req.body);
+  if (!mime) return res.status(415).json({ error: 'Image non reconnue (JPEG, PNG ou WebP).' });
+  if (req.body.length > IMG.maxKb * 1024) return res.status(400).json({ error: 'Image trop lourde (maximum ' + IMG.maxKb + ' Ko).' });
+  if (!req.user.is_admin) {
+    const day = await pool.query("SELECT COUNT(*)::int AS n FROM images WHERE owner_id=$1 AND created_at > now() - interval '1 day'", [req.user.id]);
+    if (day.rows[0].n >= IMG.dailyLimit) return res.status(400).json({ error: 'Limite atteinte : ' + IMG.dailyLimit + ' images par jour.' });
+    const used = await pool.query('SELECT COALESCE(SUM(size), 0)::bigint AS s FROM images WHERE owner_id=$1', [req.user.id]);
+    if (Number(used.rows[0].s) + req.body.length > IMG.quotaMb * 1048576) return res.status(400).json({ error: 'Espace d\'images plein (' + IMG.quotaMb + ' Mo par personne).' });
+  }
+  const r = await pool.query('INSERT INTO images(owner_id, mime, size, data) VALUES($1,$2,$3,$4) RETURNING id', [req.user.id, mime, req.body.length, req.body]);
+  res.json({ id: r.rows[0].id });
+}));
+
+app.get('/api/images/:id', auth, wrap(async (req, res) => {
+  const r = await pool.query(
+    `SELECT i.mime, i.data FROM images i WHERE i.id=$1 AND (
+       $3 OR i.owner_id=$2
+       OR EXISTS (SELECT 1 FROM messages m WHERE m.image_id=i.id AND (m.sender_id=$2 OR (m.receiver_id=$2 AND NOT m.hidden_for_receiver)))
+       OR EXISTS (SELECT 1 FROM chat_group_messages g JOIN chat_group_members mem ON mem.group_id=g.group_id AND mem.user_id=$2
+                  WHERE g.image_id=i.id AND g.id > mem.from_id
+                  AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=$2 AND b.blocked_id=g.sender_id)))`,
+    [parseInt(req.params.id, 10), req.user.id, !!req.user.is_admin]);
+  if (!r.rows[0]) return res.status(404).json({ error: 'Image introuvable ou expirée' });
+  res.set({ 'Content-Type': r.rows[0].mime, 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': 'inline' });
+  res.send(r.rows[0].data);
+}));
+
+/* Contrôles avant d'attacher une image à un message (compte assez ancien, conversation existante, image à soi et pas encore utilisée) */
+async function imageOk(socket, kind, target, imageId) {
+  const refuse = (reason) => { socket.emit('blocked', { reason }); return false; };
+  const me = socket.user.id;
+  if (!socket.isAdmin) {
+    const a = (await pool.query("SELECT created_at > now() - ($1 * interval '1 hour') AS too_new FROM users WHERE id=$2", [IMG.minAgeHours, me])).rows[0];
+    if (a.too_new) return refuse('Ton compte doit avoir au moins ' + IMG.minAgeHours + ' h pour envoyer des images.');
+  }
+  if (kind === 'dm' && !socket.isAdmin) {
+    const t = await pool.query('SELECT 1 FROM messages WHERE (sender_id=$1 AND receiver_id=$2) OR (sender_id=$2 AND receiver_id=$1) LIMIT 1', [me, target]);
+    if (!t.rows[0]) return refuse('Échange d\'abord un message avec cette personne avant de lui envoyer une image.');
+  }
+  if (kind === 'group' && !(await isMember(target, me))) return false;
+  const r = await pool.query('UPDATE images SET used=true WHERE id=$1 AND owner_id=$2 AND NOT used RETURNING id', [imageId, me]);
+  if (!r.rows[0]) return refuse('Image introuvable ou déjà envoyée.');
+  return true;
+}
+
+setInterval(() => { // nettoyage : images jamais envoyées, et anciennes images (le message reste, l'image devient « expirée »)
+  pool.query("DELETE FROM images WHERE NOT used AND created_at < now() - interval '2 hours'").catch(() => {});
+  if (IMG.retentionDays > 0) pool.query("DELETE FROM images WHERE created_at < now() - ($1 * interval '1 day')", [IMG.retentionDays]).catch(() => {});
+}, 3600000).unref();
+
 /* ---------- Signalements ---------- */
 app.post('/api/reports', auth, wrap(async (req, res) => {
   const { type } = req.body || {};
@@ -967,7 +1038,7 @@ app.post('/api/reports', auth, wrap(async (req, res) => {
   if (!tid) return res.status(400).json({ error: 'Signalement invalide' });
   let targetUser, snippet;
   if (type === 'message') {
-    const m = await pool.query('SELECT sender_id, body FROM messages WHERE id=$1 AND receiver_id=$2', [tid, req.user.id]);
+    const m = await pool.query("SELECT sender_id, (CASE WHEN image_id IS NOT NULL THEN '[image #' || image_id || '] ' ELSE '' END) || body AS body FROM messages WHERE id=$1 AND receiver_id=$2", [tid, req.user.id]);
     if (!m.rows[0]) return res.status(404).json({ error: 'Message introuvable' });
     targetUser = m.rows[0].sender_id; snippet = m.rows[0].body.slice(0, 300);
   } else if (type === 'video') {
@@ -977,7 +1048,7 @@ app.post('/api/reports', auth, wrap(async (req, res) => {
     targetUser = d.rows[0].owner_id; snippet = 'Vidéo : ' + d.rows[0].title;
   } else if (type === 'gmessage') {
     const m = await pool.query(
-      `SELECT gm.sender_id, gm.body FROM chat_group_messages gm
+      `SELECT gm.sender_id, (CASE WHEN gm.image_id IS NOT NULL THEN '[image #' || gm.image_id || '] ' ELSE '' END) || gm.body AS body FROM chat_group_messages gm
        JOIN chat_group_members mem ON mem.group_id=gm.group_id AND mem.user_id=$2
        WHERE gm.id=$1 AND gm.sender_id<>$2`, [tid, req.user.id]);
     if (!m.rows[0]) return res.status(404).json({ error: 'Message introuvable' });
@@ -1009,7 +1080,8 @@ app.get('/api/admin/stats', ...admin, wrap(async (req, res) => {
     (SELECT COUNT(*) FROM users)::int AS users, (SELECT COUNT(*) FROM messages)::int AS messages,
     (SELECT COUNT(*) FROM decks)::int AS decks, (SELECT COUNT(*) FROM reports WHERE status='open')::int AS reports,
     (SELECT COUNT(*) FROM users WHERE banned)::int AS banned,
-    (SELECT COUNT(*) FROM videos WHERE status='pending')::int AS pending_videos`);
+    (SELECT COUNT(*) FROM videos WHERE status='pending')::int AS pending_videos,
+    (SELECT COALESCE(SUM(size), 0) / 1048576 FROM images)::int AS image_mb`);
   res.json(r.rows[0]);
 }));
 
@@ -1284,18 +1356,20 @@ async function award(socket, body) {
 io.on('connection', (socket) => {
   socket.join('u:' + socket.user.id);
 
-  socket.on('message', async ({ to, body } = {}) => {
+  socket.on('message', async ({ to, body, image_id } = {}) => {
     try {
       body = String(body || '').trim().slice(0, 2000);
       to = parseInt(to, 10);
-      if (!body || !to || to === socket.user.id) return;
-      if (!(await gate(socket, body))) return;
+      const imageId = parseInt(image_id, 10) || null;
+      if ((!body && !imageId) || !to || to === socket.user.id) return;
+      if (!(await gate(socket, body || 'image' + imageId))) return;
+      if (imageId && !(await imageOk(socket, 'dm', to, imageId))) return;
       // Si le destinataire a bloqué l'expéditeur : le message est enregistré (l'expéditeur le voit) mais jamais livré
       const ins = await pool.query(
-        `INSERT INTO messages(sender_id, receiver_id, body, hidden_for_receiver)
-         SELECT $1, id, $3, EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=$2 AND b.blocked_id=$1) FROM users WHERE id=$2
+        `INSERT INTO messages(sender_id, receiver_id, body, hidden_for_receiver, image_id)
+         SELECT $1, id, $3, EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=$2 AND b.blocked_id=$1), $4 FROM users WHERE id=$2
          RETURNING id, hidden_for_receiver`,
-        [socket.user.id, to, body]);
+        [socket.user.id, to, body || '📷 Photo', imageId]);
       if (!ins.rows[0]) return;
       const msg = (await pool.query(MSG_SELECT + ' WHERE m.id=$1', [ins.rows[0].id])).rows[0];
       if (ins.rows[0].hidden_for_receiver) io.to('u:' + socket.user.id).emit('message', msg);
@@ -1333,16 +1407,18 @@ io.on('connection', (socket) => {
     } catch (e) { console.error(e); }
   });
 
-  socket.on('group_message', async ({ group_id, body } = {}) => {
+  socket.on('group_message', async ({ group_id, body, image_id } = {}) => {
     try {
       body = String(body || '').trim().slice(0, 2000);
       const gid = parseInt(group_id, 10);
-      if (!body || !gid) return;
-      if (!(await gate(socket, body))) return;
+      const imageId = parseInt(image_id, 10) || null;
+      if ((!body && !imageId) || !gid) return;
+      if (!(await gate(socket, body || 'image' + imageId))) return;
+      if (imageId && !(await imageOk(socket, 'group', gid, imageId))) return;
       const ins = await pool.query(
-        `INSERT INTO chat_group_messages(group_id, sender_id, body)
-         SELECT $1, $2, $3 WHERE EXISTS (SELECT 1 FROM chat_group_members WHERE group_id=$1 AND user_id=$2) RETURNING id`,
-        [gid, socket.user.id, body]);
+        `INSERT INTO chat_group_messages(group_id, sender_id, body, image_id)
+         SELECT $1, $2, $3, $4 WHERE EXISTS (SELECT 1 FROM chat_group_members WHERE group_id=$1 AND user_id=$2) RETURNING id`,
+        [gid, socket.user.id, body || '📷 Photo', imageId]);
       if (!ins.rows[0]) return;
       const msg = (await pool.query(GMSG_SELECT + ' WHERE gm.id=$1', [ins.rows[0].id])).rows[0];
       io.to(await groupAudience(gid, socket.user.id)).emit('group_message', msg);
