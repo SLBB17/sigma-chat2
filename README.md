@@ -178,6 +178,14 @@ Dans **Boutique > Cadeaux**, ou avec le bouton 🎁 en haut d'une discussion pri
 - **Admin** : tes points sont illimités, donc tes envois ne te coûtent rien et n'ont pas de limite (pratique pour récompenser quelqu'un). Admin > Journal liste les 100 derniers virements et cadeaux pour repérer les abus.
 - Nouveaux trophées : Généreux et Mécène.
 
+### Images dans les discussions
+Le bouton **📷** à gauche du champ de message envoie une image dans une discussion privée ou un groupe (la légende éventuelle est le texte déjà tapé). Touche l'image pour l'agrandir.
+- **Rien à configurer, rien à payer** : l'image est réduite à 1280 px et recompressée en JPEG par le navigateur (cela retire aussi la localisation GPS des photos), puis stockée dans ta base PostgreSQL. Les GIF animés deviennent des images fixes.
+- **Elle n'est visible que par les personnes de la discussion** (et les admins pour la modération) : elle est téléchargée avec le jeton de connexion, il n'existe aucun lien public.
+- **Ta base gratuite a un espace limité** : vérifie sa taille chez ton hébergeur. Pour ne pas la remplir, les images sont supprimées après 14 jours (le message reste, avec « Image expirée »), chaque personne est limitée à 20 images par jour et 20 Mo en tout. Admin > Statistiques affiche l'espace d'images utilisé. Pour beaucoup d'images, il faudra un vrai stockage (voir Vidéos).
+- **Garde-fous contre les abus** : compte de plus d'1 h, pas d'image en message privé à quelqu'un avec qui on n'a pas encore échangé de message, pas d'envoi en sourdine, images bloquées pour les personnes qui t'ont bloqué, format vérifié sur le contenu du fichier (JPEG, PNG, WebP seulement).
+- **Modération** : aucun outil gratuit ne peut analyser les images à ta place. Le bouton « Signaler » sous un message fonctionne sur les images ; dans Admin > Signalements, « Voir l'image » l'affiche. Surveille les signalements et supprime ou bannis rapidement en cas de contenu choquant ou illégal : tu es responsable de ce qui circule sur ton site.
+
 ### Polices
 Titres en **Playfair Display** (élégance dorée) et texte en **Inter** (lisibilité maximale sur écran, accents français inclus), chargées depuis Google Fonts. Si le chargement échoue, le site utilise les polices du système sans rien casser. Pour les changer : modifie le lien Google Fonts dans `public/index.html` et les variables `--serif` et `--sans` au début de `public/style.css`.
 
@@ -232,6 +240,11 @@ Service Render > **Environment** > **Add Environment Variable** > **Save changes
 | `TRANSFER_DAILY_MAX` | Non | `1000` | Points maximum envoyés par jour et par personne, virements et valeur des cadeaux compris (`1000`) |
 | `TRANSFER_MIN_AGE_HOURS` | Non | `24` | Ancienneté minimale du compte pour envoyer des points ou des cadeaux, en heures (`24`) |
 | `TRANSFER_FEE_PERCENT` | Non | `5` | Frais sur les virements de points, en %, payés en plus par l'expéditeur (`0`) |
+| `IMAGE_MAX_KB` | Non | `1500` | Poids maximum d'une image envoyée, en Ko, après compression (`1500`) |
+| `IMAGE_DAILY_LIMIT` | Non | `20` | Images envoyées par jour et par personne (`20`) |
+| `IMAGE_QUOTA_MB` | Non | `20` | Espace d'images total par personne, en Mo (`20`) |
+| `IMAGE_MIN_AGE_HOURS` | Non | `1` | Ancienneté minimale du compte pour envoyer des images, en heures (`1`) |
+| `IMAGE_RETENTION_DAYS` | Non | `14` | Durée de conservation des images en jours, `0` = pour toujours (`14`) |
 | `S3_ENDPOINT` | Pour les vidéos | `https://s3.us-west-004.backblazeb2.com` | Adresse S3 du stockage |
 | `S3_BUCKET` | Pour les vidéos | `sigma-videos` | Nom du bucket |
 | `S3_ACCESS_KEY_ID` | Pour les vidéos | | Identifiant de la clé d'accès (keyID chez Backblaze) |
