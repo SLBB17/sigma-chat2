@@ -146,10 +146,16 @@
   <div id="msgs"></div>
   <div id="soundPanel" class="sound-grid" hidden></div>
   <form id="sendForm">
+    <button type="button" id="imgBtn" class="btn ghost" aria-label="Envoyer une image" title="Envoyer une image">📷</button>
+    <input type="file" id="imgFile" accept="image/*" hidden>
     <button type="button" id="soundBtn" class="btn ghost" aria-label="Sons trolls" title="Sons trolls">🔊</button>
     <input id="msgInput" placeholder="Écris un message" autocomplete="off" maxlength="2000">
     <button class="btn">Envoyer</button>
   </form>
+</section>
+
+<section id="lightbox" class="overlay lb" hidden>
+  <img id="lbImg" alt="Image agrandie">
 </section>
 
 <section id="send" class="overlay" hidden>
