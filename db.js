@@ -162,6 +162,20 @@ async function init() {
     CREATE INDEX IF NOT EXISTS transfers_receiver ON transfers (receiver_id, id);
     CREATE INDEX IF NOT EXISTS transfers_sender ON transfers (sender_id, created_at);
 
+    -- Images envoyées dans les discussions (stockées dans la base : aucun service payant à ajouter)
+    CREATE TABLE IF NOT EXISTS images (
+      id SERIAL PRIMARY KEY,
+      owner_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      mime TEXT NOT NULL,
+      size INT NOT NULL,
+      data BYTEA NOT NULL,
+      used BOOLEAN NOT NULL DEFAULT false,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    );
+    CREATE INDEX IF NOT EXISTS images_owner ON images (owner_id, created_at);
+    ALTER TABLE messages ADD COLUMN IF NOT EXISTS image_id INT;
+    ALTER TABLE chat_group_messages ADD COLUMN IF NOT EXISTS image_id INT;
+
     -- Contacts bloqués
     CREATE TABLE IF NOT EXISTS blocks (
       blocker_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
