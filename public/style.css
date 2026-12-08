@@ -291,3 +291,9 @@ select { background: var(--surface); border: 1px solid var(--line); border-radiu
 #sdAmount, #sdItem, #sdNote { width: 100%; margin-bottom: .6rem; }
 #sdItem { padding: .8rem 1rem; }
 .ticon.on { filter: none; opacity: 1; font-size: 1.6rem; }
+
+/* ===== Images dans les discussions ===== */
+.mimg { margin: -.1rem -.2rem .3rem; }
+.mimg img { display: block; max-width: 100%; max-height: 300px; min-height: 60px; min-width: 120px; border-radius: 10px; background: var(--surface); object-fit: cover; cursor: zoom-in; }
+.lb { background: rgba(0, 0, 0, .94); align-items: center; justify-content: center; z-index: 9; cursor: zoom-out; max-width: none; }
+.lb img { max-width: 96%; max-height: 92%; object-fit: contain; }
