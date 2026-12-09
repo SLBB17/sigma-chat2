@@ -297,3 +297,34 @@ select { background: var(--surface); border: 1px solid var(--line); border-radiu
 .mimg img { display: block; max-width: 100%; max-height: 300px; min-height: 60px; min-width: 120px; border-radius: 10px; background: var(--surface); object-fit: cover; cursor: zoom-in; }
 .lb { background: rgba(0, 0, 0, .94); align-items: center; justify-content: center; z-index: 9; cursor: zoom-out; max-width: none; }
 .lb img { max-width: 96%; max-height: 92%; object-fit: contain; }
+
+/* ===== Thèmes de saison (Admin > Thème) ===== */
+#fx { position: fixed; inset: 0; pointer-events: none; overflow: hidden; z-index: 50; }
+#fx span { position: absolute; top: -8vh; opacity: .8; animation: fall linear infinite; will-change: transform; }
+@keyframes fall { to { transform: translate3d(var(--dx, 0), 112vh, 0) rotate(var(--rot, 0deg)); } }
+html[data-theme] body::before { content: ''; position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 40; pointer-events: none; }
+
+html[data-theme="noel"] {
+  --bg: #050805; --surface: #0f1a12; --surface-2: #16271b; --line: #24402c; --gold: #ff5a5f; --gold-soft: #a03e42; --text: #f6f1ea; --muted: #a9bcae;
+}
+html[data-theme="noel"] body::before { background: repeating-linear-gradient(90deg, #ff5a5f 0 18px, #3ddc84 18px 36px, #ffd54f 36px 54px); }
+html[data-theme="noel"] .brand::after, html[data-theme="noel"] .auth-box h1::after { content: ' 🎄'; }
+
+html[data-theme="halloween"] {
+  --bg: #070509; --surface: #140f1a; --surface-2: #1d1426; --line: #33224a; --gold: #ff8a1f; --gold-soft: #94501a; --text: #f4ecf8; --muted: #b3a3c2;
+}
+html[data-theme="halloween"] body::before { background: repeating-linear-gradient(90deg, #ff8a1f 0 24px, #8e44ff 24px 48px); }
+html[data-theme="halloween"] .brand::after, html[data-theme="halloween"] .auth-box h1::after { content: ' 🎃'; }
+
+html[data-theme="paques"] {
+  --bg: #070a08; --surface: #121b15; --surface-2: #1a281f; --line: #2a4231; --gold: #ffd166; --gold-soft: #94793a; --text: #f7f4ea; --muted: #adbfb0;
+}
+html[data-theme="paques"] body::before { background: repeating-linear-gradient(90deg, #ffd166 0 20px, #ff9ecb 20px 40px, #8be0b0 40px 60px, #9ec9ff 60px 80px); }
+html[data-theme="paques"] .brand::after, html[data-theme="paques"] .auth-box h1::after { content: ' 🐣'; }
+
+.slider { width: 100%; margin: 1rem 0 .2rem; accent-color: var(--gold); }
+.ticks { display: flex; justify-content: space-between; gap: .2rem; font-size: .72rem; color: var(--muted); margin-bottom: .6rem; }
+.ticks span { flex: 1; text-align: center; }
+.ticks span:first-child { text-align: left; }
+.ticks span:last-child { text-align: right; }
+@media (prefers-reduced-motion: reduce) { #fx { display: none; } }
