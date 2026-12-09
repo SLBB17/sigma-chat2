@@ -85,7 +85,7 @@ async function deckIssue(user, d) {
 }
 
 app.get('/health', (req, res) => res.send('ok'));
-app.get('/api/config', (req, res) => res.json({ sigma: !!SIGMA_LOGIN_URL, imageMaxKb: IMG.maxKb }));
+app.get('/api/config', (req, res) => res.json({ sigma: !!SIGMA_LOGIN_URL, imageMaxKb: IMG.maxKb, theme: effectiveTheme() }));
 
 /* ---------- Connexion via Sigma Exchange (option B) ----------
    Sigma Chat envoie l'identifiant et le mot de passe à la route de connexion
@@ -1031,6 +1031,52 @@ setInterval(() => { // nettoyage : images jamais envoyées, et anciennes images 
   if (IMG.retentionDays > 0) pool.query("DELETE FROM images WHERE created_at < now() - ($1 * interval '1 day')", [IMG.retentionDays]).catch(() => {});
 }, 3600000).unref();
 
+/* ---------- Thème de saison (Admin > Thème) ----------
+   L'admin choisit Classique, Noël, Pâques ou Halloween pour tout le site, ou « Auto » : le thème suit la date.
+   Auto : Halloween du 15 octobre au 1er novembre, Noël du 1er décembre au 6 janvier, Pâques de 14 jours avant à lundi de Pâques. */
+const THEMES = ['default', 'noel', 'paques', 'halloween'];
+const THEME_MODES = ['auto', ...THEMES];
+let themeMode = 'default';
+
+function easterDate(y) { // calcul de la date de Pâques (méthode de Meeus, Jones et Butcher)
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31), day = ((h + l - 7 * m + 114) % 31) + 1;
+  return new Date(Date.UTC(y, month - 1, day));
+}
+function autoTheme(now = new Date()) {
+  const y = now.getUTCFullYear(), t = Date.UTC(y, now.getUTCMonth(), now.getUTCDate());
+  const md = (m, d) => Date.UTC(y, m - 1, d), DAY = 86400000;
+  if (t >= md(10, 15) && t <= md(11, 1)) return 'halloween';
+  if (t >= md(12, 1) || t <= md(1, 6)) return 'noel';
+  const easter = easterDate(y).getTime();
+  if (t >= easter - 14 * DAY && t <= easter + DAY) return 'paques';
+  return 'default';
+}
+const effectiveTheme = () => (themeMode === 'auto' ? autoTheme() : themeMode);
+let lastTheme = 'default';
+async function loadTheme() {
+  const r = (await pool.query("SELECT value FROM settings WHERE key='site_theme'")).rows[0];
+  themeMode = r && THEME_MODES.includes(r.value) ? r.value : 'default';
+  lastTheme = effectiveTheme();
+}
+setInterval(() => { // en mode Auto, prévient tout le monde quand la date change le thème
+  const t = effectiveTheme();
+  if (t !== lastTheme) { lastTheme = t; io.emit('theme', { theme: t }); }
+}, 3600000).unref();
+
+app.get('/api/admin/theme', ...admin, (req, res) => res.json({ mode: themeMode, effective: effectiveTheme() }));
+
+app.post('/api/admin/theme', ...admin, wrap(async (req, res) => {
+  const mode = (req.body || {}).mode;
+  if (!THEME_MODES.includes(mode)) return res.status(400).json({ error: 'Thème inconnu' });
+  await pool.query("INSERT INTO settings(key, value) VALUES('site_theme', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value", [mode]);
+  themeMode = mode; lastTheme = effectiveTheme();
+  io.emit('theme', { theme: lastTheme }); // le changement est visible tout de suite chez tout le monde
+  res.json({ mode, effective: lastTheme });
+}));
+
 /* ---------- Signalements ---------- */
 app.post('/api/reports', auth, wrap(async (req, res) => {
   const { type } = req.body || {};
@@ -1449,6 +1495,7 @@ async function ensureAdmin() {
 
 init()
   .then(loadModeration)
+  .then(loadTheme)
   .then(ensureAdmin)
   .then(() => scanDecks().catch((e) => console.error('analyse des séries :', e.message)))
   .then(() => server.listen(PORT, () => console.log('Sigma Chat sur le port ' + PORT)))
