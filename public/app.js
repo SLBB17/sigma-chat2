@@ -52,6 +52,40 @@ async function loadBanners() {
 
 /* ---------- Sons trolls ---------- */
 const soundsEnabled = () => localStorage.getItem('soundOn') !== 'off';
+/* ---------- Thème de saison ---------- */
+let siteTheme = 'default'; // thème réellement appliqué pour tout le monde (l'admin peut en prévisualiser un autre)
+const THEME_NAME = { default: 'Classique', noel: 'Noël', paques: 'Pâques', halloween: 'Halloween' };
+const THEME_BG = { noel: '#050805', halloween: '#070509', paques: '#070a08' };
+const THEME_FX = { noel: ['❄', '❅', '❆', '✨'], halloween: ['🦇', '🎃', '👻', '🕸️'], paques: ['🥚', '🐣', '🌷', '🐇'] };
+function applyTheme(name) {
+  name = THEME_NAME[name] ? name : 'default';
+  document.documentElement.dataset.theme = name;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = THEME_BG[name] || '#000000';
+  const fx = $('#fx');
+  fx.innerHTML = '';
+  const set = THEME_FX[name];
+  if (!set || matchMedia('(prefers-reduced-motion: reduce)').matches) return; // pas d'animation si la personne les a désactivées
+  const n = innerWidth < 600 ? 12 : 22;
+  for (let i = 0; i < n; i++) {
+    const s = document.createElement('span');
+    s.textContent = set[i % set.length];
+    s.style.cssText = 'left:' + Math.random() * 100 + '%;font-size:' + (12 + Math.random() * 16) + 'px;animation-duration:' + (9 + Math.random() * 10)
+      + 's;animation-delay:' + -Math.random() * 18 + 's;--dx:' + (Math.random() * 120 - 60) + 'px;--rot:' + Math.round(Math.random() * 360) + 'deg';
+    fx.append(s);
+  }
+}
+function setSiteTheme(name) { siteTheme = name; applyTheme(name); }
+function autoThemeClient(now = new Date()) { // même règle que sur le serveur, pour l'aperçu du mode Auto
+  const y = now.getFullYear(), t = new Date(y, now.getMonth(), now.getDate()).getTime(), md = (m, d) => new Date(y, m - 1, d).getTime(), DAY = 86400000;
+  if (t >= md(10, 15) && t <= md(11, 1)) return 'halloween';
+  if (t >= md(12, 1) || t <= md(1, 6)) return 'noel';
+  const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4, f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30, i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const easter = new Date(y, Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1).getTime();
+  return t >= easter - 14 * DAY && t <= easter + DAY ? 'paques' : 'default';
+}
+
 document.addEventListener('pointerdown', () => Sounds.unlock(), { once: true }); // le navigateur exige un geste avant de jouer un son
 function sysLine(text) {
   const div = document.createElement('div');
@@ -153,6 +187,7 @@ async function boot() {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
   appCfg = await fetch('/api/config').then((r) => r.json()).catch(() => ({}));
   sigma = !!appCfg.sigma;
+  setSiteTheme(appCfg.theme || 'default'); // le thème s'applique dès l'écran de connexion
   if (sigma) {
     $('#switch').hidden = true;
     $('#authHint').textContent = 'Connecte-toi avec ton compte Sigma Exchange.';
@@ -179,6 +214,7 @@ function showTab(name) {
   if (name !== 'chats' && chatWith) { chatWith = null; $('#chat').hidden = true; }
   if (name === 'chats') loadConvs();
   if (name === 'cards') loadDecks();
+  if (name !== 'admin') applyTheme(siteTheme); // on quitte l'admin : fin de l'aperçu d'un thème
   if (name !== 'videos') $$('#vidFeed video').forEach((v) => v.pause());
   if (name === 'videos') loadVideos(true);
   if (name === 'shop') renderShop();
@@ -216,6 +252,7 @@ function connect() {
   });
   socket.on('announce', () => { loadBanners(); toast('📢 Nouvelle annonce'); });
   socket.on('announce_removed', () => loadBanners());
+  socket.on('theme', (e) => { setSiteTheme(e.theme); if (!$('#tab-admin').hidden && adminView === 'theme') loadAdmin(); });
   socket.on('sound', (e) => {
     const info = Sounds.list.find((s) => s.id === e.sound);
     if (!info) return;
@@ -987,6 +1024,7 @@ const loadAdmin = safe(async () => {
   $('#adminStats').textContent = st.users + ' comptes, ' + st.messages + ' messages, ' + st.decks + ' séries, ' +
     st.reports + ' signalement(s) ouvert(s), ' + st.banned + ' banni(s), ' + st.pending_videos + ' vidéo(s) à valider, ' + st.image_mb + ' Mo d\'images stockées';
   const box = $('#adminList');
+  if (adminView !== 'theme') applyTheme(siteTheme); // sort de la vue Thème : on enlève l'aperçu
   if (adminView === 'reports') {
     const list = await api('/admin/reports');
     box.innerHTML = list.length ? list.map((r) => `
@@ -1003,6 +1041,32 @@ const loadAdmin = safe(async () => {
         </div></div>`).join('') : '<p class="empty">Aucun signalement ouvert.</p>';
     $$('[data-rimg]', box).forEach((b) => (b.onclick = safe(async () => { openLightbox(await fetchImage(Number(b.dataset.rimg))); })));
     $$('[data-a]', box).forEach((b) => adminAct(b, (d) => api('/admin/reports/' + d.id + '/resolve', 'POST', { action: d.a })));
+  } else if (adminView === 'theme') {
+    const t = await api('/admin/theme');
+    const MODES = [['auto', 'Auto'], ['default', 'Classique'], ['noel', 'Noël 🎄'], ['paques', 'Pâques 🐣'], ['halloween', 'Halloween 🎃']];
+    box.innerHTML = `<div class="row deck full"><div class="grow"><div class="name">Thème du site</div>
+      <div class="sub wrap">Déplace le curseur : tu vois un <b>aperçu</b> (toi seul). « Appliquer » change le style pour <b>tout le monde</b>, tout de suite.
+      <b>Auto</b> suit la date : Halloween du 15 octobre au 1er novembre, Noël du 1er décembre au 6 janvier, Pâques de 2 semaines avant jusqu'au lundi de Pâques.</div>
+      <input type="range" id="thSlider" class="slider" min="0" max="${MODES.length - 1}" step="1" value="${Math.max(0, MODES.findIndex((m) => m[0] === t.mode))}">
+      <div class="ticks">${MODES.map((m) => `<span>${m[1]}</span>`).join('')}</div>
+      <div class="sub wrap" id="thState"></div>
+      <div class="inline"><button class="btn small" id="thApply">Appliquer pour tout le monde</button>
+      <button class="btn small ghost" id="thReset">Annuler l'aperçu</button></div></div></div>`;
+    const chosen = () => MODES[Number($('#thSlider').value)];
+    const preview = () => {
+      const [mode, label] = chosen();
+      const shown = mode === 'auto' ? autoThemeClient() : mode;
+      applyTheme(shown);
+      $('#thState').textContent = 'Aperçu : ' + label + (mode === 'auto' ? ' (aujourd\'hui : ' + THEME_NAME[shown] + ')' : '')
+        + (mode === t.mode ? ' · c\'est le réglage actuel du site' : '') + '.';
+    };
+    $('#thSlider').oninput = preview;
+    $('#thReset').onclick = () => { $('#thSlider').value = Math.max(0, MODES.findIndex((m) => m[0] === t.mode)); preview(); };
+    $('#thApply').onclick = safe(async () => {
+      const r = await api('/admin/theme', 'POST', { mode: chosen()[0] });
+      setSiteTheme(r.effective); toast('Thème appliqué pour tout le monde : ' + THEME_NAME[r.effective]); loadAdmin();
+    });
+    preview();
   } else if (adminView === 'videos') {
     const list = await api('/admin/videos');
     list.forEach((v) => vids.set(v.id, v));
