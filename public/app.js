@@ -29,27 +29,6 @@ async function api(path, method = 'GET', body) {
 }
 const safe = (fn) => async (...a) => { try { await fn(...a); } catch (e) { toast(e.message); } };
 
-/* ---------- Annonces (bandeau en haut) ---------- */
-const BANNER_ICON = { info: '📢', important: '⚠️', fete: '🎉' };
-const dismissedAnn = () => { try { return JSON.parse(localStorage.getItem('dismissed') || '[]'); } catch { return []; } };
-function sizeBanners() { document.documentElement.style.setProperty('--banner-h', $('#banners').offsetHeight + 'px'); }
-window.addEventListener('resize', sizeBanners);
-async function loadBanners() {
-  const box = $('#banners');
-  try {
-    const hide = dismissedAnn();
-    const list = (await api('/announcements')).filter((a) => !hide.includes(a.id));
-    box.innerHTML = list.map((a) => `<div class="banner ${esc(a.kind)}" data-id="${a.id}">
-      <span class="bi">${BANNER_ICON[a.kind] || '📢'}</span><span class="bt">${esc(a.body)}</span>
-      <button class="bx" aria-label="Fermer l'annonce">×</button></div>`).join('');
-    $$('.bx', box).forEach((b) => (b.onclick = () => {
-      localStorage.setItem('dismissed', JSON.stringify([...dismissedAnn(), Number(b.parentElement.dataset.id)].slice(-50)));
-      loadBanners();
-    }));
-  } catch { box.innerHTML = ''; }
-  sizeBanners();
-}
-
 /* ---------- Sons trolls ---------- */
 const soundsEnabled = () => localStorage.getItem('soundOn') !== 'off';
 /* ---------- Thème de saison ---------- */
@@ -177,7 +156,6 @@ function logout() {
   imgCache.forEach((p) => p.then((u) => URL.revokeObjectURL(u)).catch(() => {})); imgCache.clear();
   if (socket) socket.disconnect();
   $('#adminTabBtn').hidden = true;
-  $('#banners').innerHTML = ''; sizeBanners();
   $('#app').hidden = true;
   $$('.overlay').forEach((o) => (o.hidden = true));
   $('#auth').hidden = false;
@@ -203,7 +181,7 @@ async function start() {
   if (shop.unseen) setTimeout(() => toast('🎁 Tu as reçu ' + shop.unseen + ' cadeau(x) ou virement(s) : Boutique > Cadeaux'), 1200);
   $('#auth').hidden = true; $('#app').hidden = false;
   $('#adminTabBtn').hidden = !me.is_admin;
-  connect(); showTab('chats'); loadBanners();
+  connect(); showTab('chats');
 }
 
 /* ---------- Onglets ---------- */
@@ -250,8 +228,6 @@ function connect() {
     toast('🎁 ' + e.from_name + ' ' + what + (e.message ? ' : ' + e.message : ''));
     if (!$('#tab-shop').hidden) renderShop();
   });
-  socket.on('announce', () => { loadBanners(); toast('📢 Nouvelle annonce'); });
-  socket.on('announce_removed', () => loadBanners());
   socket.on('theme', (e) => { setSiteTheme(e.theme); if (!$('#tab-admin').hidden && adminView === 'theme') loadAdmin(); });
   socket.on('sound', (e) => {
     const info = Sounds.list.find((s) => s.id === e.sound);
@@ -285,7 +261,7 @@ const loadConvs = safe(async () => {
     const g = c.kind === 'group';
     const active = chatWith && chatWith.kind === c.kind && String(chatWith.id) === String(c.id);
     return `<button class="row${active ? ' active' : ''}" data-kind="${c.kind}" data-id="${c.id}">
-      ${g ? '<div class="avatar group">👥</div>' : avatarHTML(c.username, c)}
+      ${g ? `<div class="avatar group">${c.read_only ? '📢' : '👥'}</div>` : avatarHTML(c.username, c)}
       <div class="grow"><div class="name">${g ? esc(c.name) : nameHTML(c.username, c)}</div>
       <div class="sub">${esc(c.last_body || (g ? c.members + ' membres' : 'Dis bonjour !'))}</div></div>
       ${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</button>`;
@@ -323,6 +299,9 @@ function renderChatHeader() {
   const g = chatWith.kind === 'group';
   $('#chatName').innerHTML = g ? esc(chatWith.name) + ' <span class="muted small-text">' + chatWith.members.length + ' membres</span>' : nameHTML(chatWith.username, chatWith);
   $('#groupInfoBtn').hidden = !g;
+  const readOnly = g && chatWith.read_only && !me.is_admin; // groupe en lecture seule : les non-admins ne peuvent pas écrire
+  $('#sendForm').hidden = readOnly; $('#roNote').hidden = !readOnly;
+  if (readOnly) $('#soundPanel').hidden = true;
   $('#blockBtn').hidden = g;
   $('#giftBtn').hidden = g;
 }
@@ -341,7 +320,7 @@ const openChat = safe(async (id) => {
 });
 const openGroup = safe(async (id) => {
   const d = await api('/groups/' + id);
-  chatWith = { kind: 'group', id: d.group.id, name: d.group.name, owner_id: d.group.owner_id, members: d.members };
+  chatWith = { kind: 'group', id: d.group.id, name: d.group.name, owner_id: d.group.owner_id, read_only: d.group.read_only, is_system: d.group.is_system, members: d.members };
   renderChatHeader();
   $('#msgs').innerHTML = ''; d.messages.forEach(addMsg);
   $('#chat').hidden = false; $('#msgInput').focus(); loadConvs();
@@ -424,12 +403,13 @@ function renderGn() {
 $('#newGroup').onclick = () => {
   gn.members = new Map(); gn.results = null;
   $('#gnName').value = ''; $('#gnSearch').value = '';
+  $('#gnRo').checked = false; $('#gnRoWrap').hidden = !me.is_admin;
   renderGn(); $('#groupNew').hidden = false;
 };
 debounceSearch($('#gnSearch'), (users) => { gn.results = users; renderGn(); });
 $('#gnBack').onclick = () => ($('#groupNew').hidden = true);
 $('#gnCreate').onclick = safe(async () => {
-  const d = await api('/groups', 'POST', { name: $('#gnName').value, members: [...gn.members.keys()] });
+  const d = await api('/groups', 'POST', { name: $('#gnName').value, members: [...gn.members.keys()], readonly: me.is_admin && $('#gnRo').checked });
   $('#groupNew').hidden = true; toast('Groupe créé');
   openGroup(d.id);
 });
@@ -438,7 +418,7 @@ $('#gnCreate').onclick = safe(async () => {
 async function refreshGroup() {
   try {
     const d = await api('/groups/' + chatWith.id);
-    chatWith = { kind: 'group', id: d.group.id, name: d.group.name, owner_id: d.group.owner_id, members: d.members };
+    chatWith = { kind: 'group', id: d.group.id, name: d.group.name, owner_id: d.group.owner_id, read_only: d.group.read_only, is_system: d.group.is_system, members: d.members };
     renderChatHeader();
     if (!$('#groupInfo').hidden) renderGroupInfo();
   } catch {
@@ -448,9 +428,10 @@ async function refreshGroup() {
   loadConvs();
 }
 function renderGroupInfo() {
-  const owner = chatWith.owner_id === me.id;
+  const owner = chatWith.owner_id === me.id || (!!chatWith.is_system && !!me.is_admin);
   $('#giTitle').textContent = chatWith.name;
-  $('#giRename').hidden = !owner; $('#giAdd').hidden = !owner; $('#giDelete').hidden = !owner;
+  $('#giLeave').hidden = !!chatWith.is_system && !me.is_admin; // le groupe Informations est obligatoire
+  $('#giRename').hidden = !owner; $('#giAdd').hidden = !owner || !!chatWith.is_system; $('#giDelete').hidden = !owner || !!chatWith.is_system;
   $('#giName').value = chatWith.name;
   $('#giMembers').innerHTML = chatWith.members.map((m) => `
     <div class="row static">${avatarHTML(m.username, m)}
@@ -1128,32 +1109,10 @@ const loadAdmin = safe(async () => {
     $$('[data-mw]', box).forEach((b) => (b.onclick = safe(async () => {
       await api('/admin/moderation/words?word=' + encodeURIComponent(b.dataset.mw), 'DELETE'); toast('Mot supprimé'); loadAdmin();
     })));
-  } else if (adminView === 'news') {
-    const list = await api('/admin/announcements');
-    box.innerHTML = `
-      <div class="row deck full"><div class="grow"><div class="name">Nouvelle annonce</div>
-        <textarea id="annText" maxlength="500" placeholder="Ton annonce, affichée en haut pour tout le monde"></textarea>
-        <div class="inline">
-          <select id="annKind"><option value="info">Info</option><option value="important">Important</option><option value="fete">Fête</option></select>
-          <select id="annHours"><option value="1">1 heure</option><option value="24" selected>24 heures</option><option value="168">7 jours</option><option value="0">Illimitée</option></select>
-          <button class="btn small" id="annPub">Publier</button></div></div></div>
-      <div class="row deck full"><div class="grow"><div class="name">Sons trolls : diffuser à toutes les personnes connectées</div>
-        <div class="sound-grid">${Sounds.list.map((s) => `<button type="button" class="snd" data-bs="${s.id}">${s.icon} ${esc(s.label)}</button>`).join('')}</div></div></div>`
-      + (list.length ? list.map((a) => `
-      <div class="row deck full"><div class="grow"><div class="name">${BANNER_ICON[a.kind] || '📢'} ${esc(a.body)}</div>
-        <div class="sub">${a.expires_at ? 'jusqu\'au ' + new Date(a.expires_at).toLocaleString('fr-FR') : 'sans limite de durée'}</div></div>
-        <div class="acts"><button class="del" data-an="${a.id}">Supprimer</button></div></div>`).join('')
-      : '<p class="empty">Aucune annonce en cours.</p>');
-    $('#annPub').onclick = safe(async () => {
-      await api('/admin/announcements', 'POST', { body: $('#annText').value, kind: $('#annKind').value, hours: Number($('#annHours').value) });
-      toast('Annonce publiée'); loadAdmin();
-    });
-    $$('[data-an]', box).forEach((b) => (b.onclick = safe(async () => {
-      await api('/admin/announcements/' + b.dataset.an, 'DELETE'); toast('Annonce supprimée'); loadAdmin();
-    })));
-    $$('[data-bs]', box).forEach((b) => (b.onclick = safe(async () => {
-      await api('/admin/sound', 'POST', { sound: b.dataset.bs });
-    })));
+  } else if (adminView === 'sounds') {
+    box.innerHTML = `<div class="row deck full"><div class="grow"><div class="name">Sons trolls : diffuser à toutes les personnes connectées</div>
+      <div class="sound-grid">${Sounds.list.map((x) => `<button type="button" class="snd" data-bs="${x.id}">${x.icon} ${esc(x.label)}</button>`).join('')}</div></div></div>`;
+    $$('[data-bs]', box).forEach((b) => (b.onclick = safe(async () => { await api('/admin/sound', 'POST', { sound: b.dataset.bs }); })));
   } else if (adminView === 'decks') {
     const list = await api('/admin/decks?q=' + encodeURIComponent($('#adminSearch').value.trim()));
     box.innerHTML = '<button class="btn ghost full" id="scanBtn">Analyser toutes les séries publiées</button>' + (list.length ? list.map((d) => `
