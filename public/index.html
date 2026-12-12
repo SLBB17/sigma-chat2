@@ -19,7 +19,6 @@
 </head>
 <body>
 
-<div id="banners"></div>
 
 <main id="auth" hidden>
   <div class="auth-box">
@@ -115,7 +114,7 @@
       <button data-v="theme">Thème</button>
       <button data-v="videos">Vidéos</button>
       <button data-v="words">Mots</button>
-      <button data-v="news">Annonces</button>
+      <button data-v="sounds">Sons</button>
       <button data-v="decks">Séries</button>
       <button data-v="users">Utilisateurs</button>
       <button data-v="log">Journal</button>
@@ -146,6 +145,7 @@
   </header>
   <div id="msgs"></div>
   <div id="soundPanel" class="sound-grid" hidden></div>
+  <p id="roNote" class="ro-note" hidden>📢 Seuls les admins peuvent écrire dans ce groupe.</p>
   <form id="sendForm">
     <button type="button" id="imgBtn" class="btn ghost" aria-label="Envoyer une image" title="Envoyer une image">📷</button>
     <input type="file" id="imgFile" accept="image/*" hidden>
@@ -225,6 +225,7 @@
   </header>
   <div class="scroll pad">
     <input id="gnName" placeholder="Nom du groupe" maxlength="40">
+    <label class="check" id="gnRoWrap" hidden><input type="checkbox" id="gnRo"> Lecture seule : seuls les admins peuvent écrire (pour des informations)</label>
     <div id="gnChips" class="chips"></div>
     <input id="gnSearch" placeholder="Chercher un pseudo à ajouter…" autocomplete="off">
     <div id="gnList" class="list"></div>
