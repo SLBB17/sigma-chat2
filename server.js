@@ -121,6 +121,7 @@ app.post('/api/register', wrap(async (req, res) => {
       'INSERT INTO users(username, username_lower, password_hash) VALUES($1,$2,$3) RETURNING id, username',
       [username, username.toLowerCase(), hash]
     );
+    await joinInfoGroup(r.rows[0].id).catch(() => {});
     res.json({ token: sign(r.rows[0]), user: r.rows[0] });
   } catch (e) {
     if (e.code === '23505') return res.status(409).json({ error: 'Ce pseudo est déjà pris' });
@@ -155,6 +156,8 @@ app.post('/api/login', wrap(async (req, res) => {
     user = u;
   }
   if (user.banned) return res.status(403).json({ error: 'Ce compte a été banni.' });
+  await joinInfoGroup(user.id).catch(() => {});
+  if (user.is_admin) await ensureInfoGroup().catch((e) => console.error(e));
   res.json({ token: sign(user), user: { id: user.id, username: user.username, is_admin: user.is_admin } });
 }));
 
@@ -244,7 +247,7 @@ app.get('/api/conversations', auth, wrap(async (req, res) => {
     [req.user.id]
   );
   const groups = await pool.query(
-    `SELECT g.id, g.name,
+    `SELECT g.id, g.name, g.read_only, g.is_system,
       (SELECT body FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=$1 AND bl.blocked_id=gm.sender_id) ORDER BY gm.id DESC LIMIT 1) AS last_body,
       COALESCE((SELECT created_at FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > mem.from_id AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=$1 AND bl.blocked_id=gm.sender_id) ORDER BY gm.id DESC LIMIT 1), mem.joined_at) AS last_at,
       (SELECT COUNT(*) FROM chat_group_messages gm WHERE gm.group_id=g.id AND gm.id > GREATEST(mem.last_read_id, mem.from_id) AND gm.sender_id<>$1 AND NOT EXISTS (SELECT 1 FROM blocks bl WHERE bl.blocker_id=$1 AND bl.blocked_id=gm.sender_id))::int AS unread,
@@ -507,6 +510,20 @@ async function groupAudience(gid, senderId) { // membres qui doivent recevoir : 
      AND (m.user_id=$2 OR NOT EXISTS (SELECT 1 FROM blocks b WHERE b.blocker_id=m.user_id AND b.blocked_id=$2))`, [gid, senderId]);
   return r.rows.map((x) => 'u:' + x.user_id);
 }
+/* Groupe « Informations » : créé automatiquement, tout le monde y entre (inscription et connexion), seuls les admins y écrivent. */
+const INFO_GROUP_NAME = '📢 Informations';
+async function ensureInfoGroup() {
+  let g = (await pool.query('SELECT id FROM chat_groups WHERE is_system LIMIT 1')).rows[0];
+  if (!g) {
+    const a = (await pool.query('SELECT id FROM users WHERE is_admin ORDER BY id LIMIT 1')).rows[0];
+    if (!a) return null; // pas encore d'admin : on réessaie au prochain démarrage ou à la connexion d'un admin
+    g = (await pool.query('INSERT INTO chat_groups(name, owner_id, read_only, is_system) VALUES($1,$2,true,true) RETURNING id', [INFO_GROUP_NAME, a.id])).rows[0];
+  }
+  await pool.query('INSERT INTO chat_group_members(group_id, user_id) SELECT $1, u.id FROM users u WHERE NOT u.banned ON CONFLICT DO NOTHING', [g.id]);
+  return g.id;
+}
+const joinInfoGroup = (userId) => pool.query(
+  'INSERT INTO chat_group_members(group_id, user_id) SELECT g.id, $1 FROM chat_groups g WHERE g.is_system ON CONFLICT DO NOTHING', [userId]);
 async function releaseGroups(userId) { // un groupe ne reste jamais sans propriétaire
   const owned = await pool.query('SELECT id FROM chat_groups WHERE owner_id=$1', [userId]);
   for (const g of owned.rows) {
@@ -528,8 +545,9 @@ app.post('/api/groups', auth, wrap(async (req, res) => {
   const ids = [...new Set((Array.isArray(req.body.members) ? req.body.members : []).map((n) => parseInt(n, 10)).filter((n) => n && n !== req.user.id))].slice(0, GROUP_MAX - 1);
   const owned = await pool.query('SELECT COUNT(*)::int AS n FROM chat_groups WHERE owner_id=$1', [req.user.id]);
   if (owned.rows[0].n >= GROUPS_OWNED_MAX) return res.status(400).json({ error: 'Tu as atteint la limite de ' + GROUPS_OWNED_MAX + ' groupes créés.' });
+  const readOnly = !!req.body.readonly && !!req.user.is_admin; // groupe en lecture seule : seuls les admins écrivent
   const id = await tx(async (client) => {
-    const g = await client.query('INSERT INTO chat_groups(name, owner_id) VALUES($1,$2) RETURNING id', [name, req.user.id]);
+    const g = await client.query('INSERT INTO chat_groups(name, owner_id, read_only) VALUES($1,$2,$3) RETURNING id', [name, req.user.id, readOnly]);
     const gid = g.rows[0].id;
     await client.query('INSERT INTO chat_group_members(group_id, user_id) VALUES($1,$2)', [gid, req.user.id]);
     if (ids.length) await client.query(
@@ -545,7 +563,7 @@ app.get('/api/groups/:id', auth, wrap(async (req, res) => {
   const gid = parseInt(req.params.id, 10);
   const me = await pool.query('SELECT from_id FROM chat_group_members WHERE group_id=$1 AND user_id=$2', [gid, req.user.id]);
   if (!me.rows[0]) return res.status(404).json({ error: 'Groupe introuvable' });
-  const g = (await pool.query('SELECT id, name, owner_id FROM chat_groups WHERE id=$1', [gid])).rows[0];
+  const g = (await pool.query('SELECT id, name, owner_id, read_only, is_system FROM chat_groups WHERE id=$1', [gid])).rows[0];
   const members = await pool.query(
     `SELECT u.id, u.username, u.eq_name, u.eq_bubble, u.eq_badge, u.eq_frame FROM chat_group_members m
      JOIN users u ON u.id=m.user_id WHERE m.group_id=$1 ORDER BY m.joined_at`, [gid]);
@@ -568,7 +586,7 @@ app.put('/api/groups/:id', auth, wrap(async (req, res) => {
   const name = cleanGroupName(req.body.name);
   if (!name) return res.status(400).json({ error: 'Donne un nom au groupe' });
   if (!req.user.is_admin && mod.badWords(name, 'pseudo')) return res.status(400).json({ error: 'Ce nom de groupe n\'est pas autorisé' });
-  const r = await pool.query('UPDATE chat_groups SET name=$1 WHERE id=$2 AND owner_id=$3 RETURNING id', [name, gid, req.user.id]);
+  const r = await pool.query('UPDATE chat_groups SET name=$1 WHERE id=$2 AND (owner_id=$3 OR (is_system AND $4)) RETURNING id', [name, gid, req.user.id, !!req.user.is_admin]);
   if (!r.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut renommer le groupe' });
   await notifyGroup(gid);
   res.json({ ok: true });
@@ -577,7 +595,7 @@ app.put('/api/groups/:id', auth, wrap(async (req, res) => {
 app.post('/api/groups/:id/members', auth, wrap(async (req, res) => {
   const gid = parseInt(req.params.id, 10);
   const uid = parseInt(req.body.userId, 10);
-  const g = await pool.query('SELECT 1 FROM chat_groups WHERE id=$1 AND owner_id=$2', [gid, req.user.id]);
+  const g = await pool.query('SELECT 1 FROM chat_groups WHERE id=$1 AND (owner_id=$2 OR (is_system AND $3))', [gid, req.user.id, !!req.user.is_admin]);
   if (!g.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut ajouter des membres' });
   const n = await pool.query('SELECT COUNT(*)::int AS n FROM chat_group_members WHERE group_id=$1', [gid]);
   if (n.rows[0].n >= GROUP_MAX) return res.status(400).json({ error: 'Groupe plein (' + GROUP_MAX + ' membres maximum)' });
@@ -593,8 +611,10 @@ app.post('/api/groups/:id/members', auth, wrap(async (req, res) => {
 app.delete('/api/groups/:id/members/:userId', auth, wrap(async (req, res) => { // retirer quelqu'un (propriétaire) ou quitter (soi-même)
   const gid = parseInt(req.params.id, 10);
   const uid = parseInt(req.params.userId, 10);
+  const sys = (await pool.query('SELECT is_system FROM chat_groups WHERE id=$1', [gid])).rows[0];
+  if (sys && sys.is_system && !req.user.is_admin) return res.status(403).json({ error: 'Ce groupe est obligatoire : on ne peut pas le quitter.' });
   if (uid !== req.user.id) {
-    const g = await pool.query('SELECT 1 FROM chat_groups WHERE id=$1 AND owner_id=$2', [gid, req.user.id]);
+    const g = await pool.query('SELECT 1 FROM chat_groups WHERE id=$1 AND (owner_id=$2 OR (is_system AND $3))', [gid, req.user.id, !!req.user.is_admin]);
     if (!g.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut retirer un membre' });
   }
   const del = await pool.query('DELETE FROM chat_group_members WHERE group_id=$1 AND user_id=$2 RETURNING user_id', [gid, uid]);
@@ -608,6 +628,8 @@ app.delete('/api/groups/:id/members/:userId', auth, wrap(async (req, res) => { /
 
 app.delete('/api/groups/:id', auth, wrap(async (req, res) => {
   const gid = parseInt(req.params.id, 10);
+  const sysg = (await pool.query('SELECT is_system FROM chat_groups WHERE id=$1', [gid])).rows[0];
+  if (sysg && sysg.is_system) return res.status(400).json({ error: 'Ce groupe ne peut pas être supprimé.' });
   const m = await pool.query('SELECT user_id FROM chat_group_members WHERE group_id=$1', [gid]);
   const r = await pool.query('DELETE FROM chat_groups WHERE id=$1 AND owner_id=$2 RETURNING id', [gid, req.user.id]);
   if (!r.rows[0]) return res.status(403).json({ error: 'Seul le propriétaire peut supprimer le groupe' });
@@ -1201,42 +1223,6 @@ app.get('/api/admin/log', ...admin, wrap(async (req, res) => {
   res.json(r.rows);
 }));
 
-/* ---------- Annonces (bandeau en haut de l'appli) ---------- */
-const ANN_KINDS = ['info', 'important', 'fete'];
-
-app.get('/api/announcements', auth, wrap(async (req, res) => {
-  const r = await pool.query(
-    'SELECT id, body, kind, created_at FROM announcements WHERE expires_at IS NULL OR expires_at > now() ORDER BY id DESC LIMIT 3');
-  res.json(r.rows);
-}));
-
-app.get('/api/admin/announcements', ...admin, wrap(async (req, res) => {
-  const r = await pool.query(
-    `SELECT id, body, kind, created_at, expires_at FROM announcements
-     WHERE expires_at IS NULL OR expires_at > now() ORDER BY id DESC LIMIT 30`);
-  res.json(r.rows);
-}));
-
-app.post('/api/admin/announcements', ...admin, wrap(async (req, res) => {
-  const body = String((req.body || {}).body || '').trim().slice(0, 500);
-  const kind = ANN_KINDS.includes(req.body.kind) ? req.body.kind : 'info';
-  const hours = Math.max(0, Math.min(parseInt(req.body.hours, 10) || 0, 24 * 90)); // 0 = illimitée
-  if (!body) return res.status(400).json({ error: 'Écris le texte de l\'annonce' });
-  const r = await pool.query(
-    `INSERT INTO announcements(body, kind, created_by, expires_at)
-     VALUES($1,$2,$3, CASE WHEN $4 = 0 THEN NULL ELSE now() + ($4 * interval '1 hour') END) RETURNING id, body, kind, created_at`,
-    [body, kind, req.user.id, hours]);
-  io.emit('announce', r.rows[0]); // affichage immédiat chez toutes les personnes connectées
-  res.json(r.rows[0]);
-}));
-
-app.delete('/api/admin/announcements/:id', ...admin, wrap(async (req, res) => {
-  const id = parseInt(req.params.id, 10);
-  await pool.query('DELETE FROM announcements WHERE id=$1', [id]);
-  io.emit('announce_removed', { id });
-  res.json({ ok: true });
-}));
-
 /* Diffuser un son troll à toutes les personnes connectées (admin) */
 app.post('/api/admin/sound', ...admin, wrap(async (req, res) => {
   const sound = (req.body || {}).sound;
@@ -1357,6 +1343,11 @@ io.use(async (socket, next) => {
 });
 
 /* Contrôle commun (messages privés et de groupe) : bannissement, sourdine, modération automatique. */
+async function groupWriteBlocked(socket, gid) { // vrai (et prévient) si le groupe est en lecture seule et que l'expéditeur n'est pas admin
+  const r = (await pool.query('SELECT g.read_only, u.is_admin FROM chat_groups g, users u WHERE g.id=$1 AND u.id=$2', [gid, socket.user.id])).rows[0];
+  if (r && r.read_only && !r.is_admin) { socket.emit('blocked', { reason: 'Seuls les administrateurs peuvent écrire dans ce groupe.' }); return true; }
+  return false;
+}
 async function gate(socket, body) {
   const me = (await pool.query('SELECT banned, muted_until, is_admin FROM users WHERE id=$1', [socket.user.id])).rows[0];
   if (!me || me.banned) { socket.emit('blocked', { reason: 'Ce compte a été banni.' }); socket.disconnect(); return false; }
@@ -1439,6 +1430,7 @@ io.on('connection', (socket) => {
       const payload = { sound, from_id: socket.user.id, from_name: socket.user.username };
       const gid = parseInt(group_id, 10);
       if (gid) {
+        if (await groupWriteBlocked(socket, gid)) return;
         if (!(await isMember(gid, socket.user.id))) return;
         io.to(await groupAudience(gid, socket.user.id)).emit('sound', { ...payload, group_id: gid });
       } else {
@@ -1459,6 +1451,7 @@ io.on('connection', (socket) => {
       const gid = parseInt(group_id, 10);
       const imageId = parseInt(image_id, 10) || null;
       if ((!body && !imageId) || !gid) return;
+      if (await groupWriteBlocked(socket, gid)) return;
       if (!(await gate(socket, body || 'image' + imageId))) return;
       if (imageId && !(await imageOk(socket, 'group', gid, imageId))) return;
       const ins = await pool.query(
@@ -1497,6 +1490,7 @@ init()
   .then(loadModeration)
   .then(loadTheme)
   .then(ensureAdmin)
+  .then(() => ensureInfoGroup().catch((e) => console.error('groupe Informations :', e.message)))
   .then(() => scanDecks().catch((e) => console.error('analyse des séries :', e.message)))
   .then(() => server.listen(PORT, () => console.log('Sigma Chat sur le port ' + PORT)))
   .catch((e) => { console.error('Erreur base de données :', e.message); process.exit(1); });
