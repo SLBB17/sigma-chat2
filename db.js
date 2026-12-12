@@ -185,15 +185,13 @@ async function init() {
     );
     ALTER TABLE messages ADD COLUMN IF NOT EXISTS hidden_for_receiver BOOLEAN NOT NULL DEFAULT false;
 
-    -- Annonces affichées en haut de l'appli
-    CREATE TABLE IF NOT EXISTS announcements (
-      id SERIAL PRIMARY KEY,
-      body TEXT NOT NULL,
-      kind TEXT NOT NULL DEFAULT 'info',
-      created_by INT REFERENCES users(id) ON DELETE SET NULL,
-      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-      expires_at TIMESTAMPTZ
-    );
+    -- Les annonces en bandeau ont été remplacées par le groupe « Informations » (lecture seule)
+    DROP TABLE IF EXISTS announcements;
+
+    -- Groupes en lecture seule (seuls les admins écrivent) et groupe « Informations » obligatoire pour tout le monde
+    ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS read_only BOOLEAN NOT NULL DEFAULT false;
+    ALTER TABLE chat_groups ADD COLUMN IF NOT EXISTS is_system BOOLEAN NOT NULL DEFAULT false;
+    CREATE UNIQUE INDEX IF NOT EXISTS one_system_group ON chat_groups ((is_system)) WHERE is_system;
 
     -- Trophées
     ALTER TABLE users ADD COLUMN IF NOT EXISTS msg_count INT NOT NULL DEFAULT 0;
