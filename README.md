@@ -86,17 +86,20 @@ Dans l'onglet **Profil**, 20 trophées avec une barre de progression : messages 
 ### Points illimités pour l'admin
 Le compte admin a des points illimités : affichage « ∞ », tous les objets de la boutique sont gratuits, et il n'a pas de plafond quotidien. Rien n'est débité de son solde.
 
-### Annonces
-Connecté en admin : onglet **Admin > Annonces**. Écris le texte (500 caractères max), choisis le type (Info, Important, Fête) et la durée (1 h, 24 h, 7 jours ou illimitée), puis **Publier**.
-- L'annonce s'affiche immédiatement en bandeau tout en haut de l'appli chez toutes les personnes connectées, et chez les autres à leur prochaine connexion.
-- Jusqu'à 3 annonces sont visibles en même temps. Chaque personne peut fermer une annonce avec la croix (elle ne réapparaît pas pour elle).
-- Tu peux supprimer une annonce à tout moment dans la même vue.
+### Groupe « 📢 Informations » (à la place des annonces)
+Les annonces en bandeau ont été **supprimées** (le code, et la table de la base). Elles sont remplacées par un groupe de discussion :
+- **Créé automatiquement** au démarrage dès qu'un compte admin existe (il apparaît dans Discussions avec l'icône 📢). **Tout le monde y entre** : les comptes existants au démarrage ou à leur prochaine connexion, les nouveaux à l'inscription. Il n'y a rien à configurer.
+- **Seuls les admins peuvent y écrire** (messages, images, sons). Les autres le lisent : le champ de message est remplacé par « Seuls les admins peuvent écrire dans ce groupe ». Les nouveaux membres voient l'historique des informations.
+- **Les membres ne peuvent pas le quitter** et le groupe ne peut pas être supprimé. Un admin peut le renommer (bouton Infos). Une personne qu'un admin en retire y revient à sa prochaine connexion.
+- Les messages comptent comme les autres : notification « Nouveau message de groupe », compteur de non-lus, signalement possible.
+- **Autres groupes en lecture seule** : quand un admin crée un groupe (bouton « Nouveau groupe »), une case **« Lecture seule : seuls les admins peuvent écrire »** apparaît. Utile pour un canal de règles, de nouveautés ou de concours.
+- Les boutons de diffusion de **sons trolls** à toutes les personnes connectées sont maintenant dans **Admin > Sons**.
 
 ### Sons trolls
 Dans une discussion (privée ou de groupe), le bouton **🔊** à gauche du champ de message ouvre une grille de 10 sons : Klaxon, Trombone triste, Sirène, Erreur, Victoire, Boing, Laser, Ba-dum-tss, Prout, Alarme. Un clic le joue chez tous les membres de la discussion.
 - Les sons sont fabriqués par le navigateur (aucun fichier audio, aucun droit d'auteur) : ils se trouvent dans `public/sounds.js`.
 - Garde-fous : un son toutes les 5 secondes par personne ; en message privé, il faut déjà avoir échangé un message avec la personne ; les comptes banni ou en sourdine ne peuvent pas en envoyer ; chacun peut désactiver la réception dans **Profil > Recevoir les sons trolls**.
-- **Admin > Annonces** contient aussi des boutons pour diffuser un son à toutes les personnes connectées.
+- **Admin > Sons** contient des boutons pour diffuser un son à toutes les personnes connectées.
 - Ajouter un son : ajoute une entrée dans `public/sounds.js` et son id dans `SOUND_IDS` en haut de `server.js`.
 - Le navigateur n'autorise le son qu'après un premier clic ou toucher sur la page, ce qui arrive naturellement à la connexion.
 
@@ -185,6 +188,14 @@ Le bouton **📷** à gauche du champ de message envoie une image dans une discu
 - **Ta base gratuite a un espace limité** : vérifie sa taille chez ton hébergeur. Pour ne pas la remplir, les images sont supprimées après 14 jours (le message reste, avec « Image expirée »), chaque personne est limitée à 20 images par jour et 20 Mo en tout. Admin > Statistiques affiche l'espace d'images utilisé. Pour beaucoup d'images, il faudra un vrai stockage (voir Vidéos).
 - **Garde-fous contre les abus** : compte de plus d'1 h, pas d'image en message privé à quelqu'un avec qui on n'a pas encore échangé de message, pas d'envoi en sourdine, images bloquées pour les personnes qui t'ont bloqué, format vérifié sur le contenu du fichier (JPEG, PNG, WebP seulement).
 - **Modération** : aucun outil gratuit ne peut analyser les images à ta place. Le bouton « Signaler » sous un message fonctionne sur les images ; dans Admin > Signalements, « Voir l'image » l'affiche. Surveille les signalements et supprime ou bannis rapidement en cas de contenu choquant ou illégal : tu es responsable de ce qui circule sur ton site.
+
+### Thèmes de saison (Noël, Pâques, Halloween)
+Admin > **Thème** : un **curseur** à 5 positions : Auto, Classique, Noël 🎄, Pâques 🐣, Halloween 🎃.
+- Déplace le curseur pour voir un **aperçu** (toi seul le vois, il disparaît quand tu changes de page ou cliques sur « Annuler l'aperçu »). Clique sur **Appliquer pour tout le monde** : le style change tout de suite chez toutes les personnes connectées, et dès l'écran de connexion pour les autres.
+- Chaque thème change les couleurs de l'appli, ajoute une guirlande colorée en haut de l'écran, un petit emoji à côté du logo et des éléments qui tombent doucement (flocons pour Noël, chauves-souris et citrouilles pour Halloween, œufs et fleurs pour Pâques).
+- **Auto** suit la date : Halloween du 15 octobre au 1er novembre, Noël du 1er décembre au 6 janvier, Pâques de 2 semaines avant jusqu'au lundi de Pâques (la date de Pâques est calculée chaque année). Le reste de l'année : style classique.
+- Les animations sont coupées pour les personnes qui ont activé « réduire les animations » dans leur téléphone ou ordinateur.
+- Pour modifier un thème ou en ajouter un : les couleurs sont dans `public/style.css` (blocs `html[data-theme="..."]`), les emojis qui tombent dans `public/app.js` (`THEME_FX`) et la liste des thèmes dans `server.js` (`THEMES`).
 
 ### Polices
 Titres en **Playfair Display** (élégance dorée) et texte en **Inter** (lisibilité maximale sur écran, accents français inclus), chargées depuis Google Fonts. Si le chargement échoue, le site utilise les polices du système sans rien casser. Pour les changer : modifie le lien Google Fonts dans `public/index.html` et les variables `--serif` et `--sans` au début de `public/style.css`.
